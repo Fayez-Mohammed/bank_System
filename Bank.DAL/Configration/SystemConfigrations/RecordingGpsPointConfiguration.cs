@@ -18,6 +18,7 @@ public class RecordingGpsPointConfiguration : BaseEntityLongConfiguration<Record
         builder.Property(x => x.CapturedAt).HasColumnName("captured_at").IsRequired();
         builder.Property(x => x.AccuracyMeters).HasColumnName("accuracy_meters");
         builder.Property(x => x.IsManual).HasColumnName("is_manual").HasDefaultValue(false).IsRequired();
+        builder.Property(x => x.AudioOffsetMs).HasColumnName("audio_offset_ms");
 
         // أهم index في الجدول ده — أساس عملية "أقرب توقيت" بين اللوحة والـ GPS
         builder.HasIndex(x => new { x.SessionId, x.CapturedAt });

@@ -15,5 +15,7 @@ public class RecordingGpsPoint : BaseEntityLong
 
     public double? AccuracyMeters { get; set; }
 
-     public bool IsManual { get; set; }
+    public bool IsManual { get; set; }
+
+    public int? AudioOffsetMs { get; set; }
 }

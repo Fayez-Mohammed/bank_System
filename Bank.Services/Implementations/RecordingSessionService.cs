@@ -150,7 +150,8 @@ public class RecordingSessionService : IRecordingSessionService
             Location = LocationLinkHelper.ToPoint(p.Latitude, p.Longitude),
             CapturedAt = p.CapturedAt,
             AccuracyMeters = p.AccuracyMeters,
-            IsManual = p.IsManual
+            IsManual = p.IsManual,
+            AudioOffsetMs = p.AudioOffsetMs
         });
 
         await _dbContext.RecordingGpsPoints.AddRangeAsync(points, cancellationToken);

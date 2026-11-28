@@ -43,7 +43,13 @@ public class CreateRecordingSessionRequestDto
 
 public record CreateRecordingSessionResponseDto(Guid Id, string DisplayName, SessionStatus Status);
 
-public record GpsPointDto(double Latitude, double Longitude, DateTime CapturedAt, double? AccuracyMeters, bool IsManual);
+public record GpsPointDto(
+    double Latitude,
+    double Longitude,
+    DateTime CapturedAt,
+    double? AccuracyMeters,
+    bool IsManual,
+    int? AudioOffsetMs = null);
 
 public class AddGpsPointsRequestDto
 {

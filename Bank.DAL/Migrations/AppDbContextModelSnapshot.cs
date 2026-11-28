@@ -1653,6 +1653,10 @@ namespace Bank.DAL.Migrations
                         .HasColumnType("double precision")
                         .HasColumnName("accuracy_meters");
 
+                    b.Property<int?>("AudioOffsetMs")
+                        .HasColumnType("integer")
+                        .HasColumnName("audio_offset_ms");
+
                     b.Property<DateTime>("CapturedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("captured_at");

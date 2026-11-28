@@ -66,8 +66,14 @@ public class RecordingProcessingJob
                 .AsNoTracking()
                 .Where(g => g.SessionId == sessionId && g.Location != null)
                 .OrderBy(g => g.CapturedAt)
-                .Select(g => new GpsPointDto(g.Location!, g.CapturedAt))
+                .Select(g => new GpsPointDto(g.Location!, g.CapturedAt, g.AudioOffsetMs))
                 .ToListAsync(cancellationToken);
+
+            // ليستة مترتبة بـ AudioOffsetMs لو التطبيق الجديد بيبعتها
+            var gpsPointsByOffset = gpsPoints
+                .Where(g => g.AudioOffsetMs.HasValue)
+                .OrderBy(g => g.AudioOffsetMs!.Value)
+                .ToList();
 
             // استعلام واحد يجيب Id + BankName + VehicleType بدون N+1 وحماية من التكرار
             var checkPlatesLookup = new Dictionary<string, CheckPlateLookupDto>(StringComparer.Ordinal);
@@ -111,8 +117,27 @@ public class RecordingProcessingJob
                     sequence++;
                     var normalized = PlateNormalizer.Normalize(car.PlateNumber);
                     var effectiveOffsetMs = Math.Max(0, car.TimestampMs);
-                    var recordedAt = session.StartedAt.AddMilliseconds(effectiveOffsetMs);
-                    var nearestLocation = FindNearestGpsPoint(gpsPoints, recordedAt);
+
+                    DateTime recordedAt;
+                    Point? nearestLocation;
+
+                    if (gpsPointsByOffset.Count > 0)
+                    {
+                        var nearest = FindNearestGpsPointByOffset(gpsPointsByOffset, effectiveOffsetMs);
+                        nearestLocation = nearest?.Location;
+
+                        // بنحسب وقت التسجيل الحقيقي من CapturedAt بتاع أقرب نقطة GPS
+                        // كده حتى عمود "تاريخ التسجيل" في الإكسل هيكون مظبوط بالثانية ومش مترحّل بوقت الـ Pause
+                        recordedAt = nearest is not null
+                            ? nearest.CapturedAt.AddMilliseconds(effectiveOffsetMs - nearest.AudioOffsetMs!.Value)
+                            : session.StartedAt.AddMilliseconds(effectiveOffsetMs);
+                    }
+                    else
+                    {
+                        // Fallback للنسخ القديمة من Flutter اللي مش بتبعت AudioOffsetMs
+                        recordedAt = session.StartedAt.AddMilliseconds(effectiveOffsetMs);
+                        nearestLocation = FindNearestGpsPointByTime(gpsPoints, recordedAt)?.Location;
+                    }
 
                     var isMatched = checkPlatesLookup.TryGetValue(normalized, out var matchedPlate);
 
@@ -184,20 +209,47 @@ public class RecordingProcessingJob
         }
     }
 
-    private static Point? FindNearestGpsPoint(List<GpsPointDto> orderedGpsPoints, DateTime targetTime)
+    private static GpsPointDto? FindNearestGpsPointByOffset(
+        List<GpsPointDto> orderedByOffset, int targetOffsetMs)
     {
-        if (orderedGpsPoints.Count == 0) return null;
+        if (orderedByOffset.Count == 0) return null;
 
-        Point? nearest = null;
+        GpsPointDto? nearest = null;
+        var smallestDiff = int.MaxValue;
+
+        foreach (var point in orderedByOffset)
+        {
+            var diff = Math.Abs(point.AudioOffsetMs!.Value - targetOffsetMs);
+            if (diff <= smallestDiff)
+            {
+                smallestDiff = diff;
+                nearest = point;
+            }
+            else
+            {
+                // النقط مترتبة بالـ AudioOffsetMs، فلو الفرق بدأ يزيد يبقى عدّينا أقرب نقطة
+                break;
+            }
+        }
+
+        return nearest;
+    }
+
+    private static GpsPointDto? FindNearestGpsPointByTime(
+        List<GpsPointDto> orderedByTime, DateTime targetTime)
+    {
+        if (orderedByTime.Count == 0) return null;
+
+        GpsPointDto? nearest = null;
         var smallestDiff = TimeSpan.MaxValue;
 
-        foreach (var point in orderedGpsPoints)
+        foreach (var point in orderedByTime)
         {
             var diff = (point.CapturedAt - targetTime).Duration();
             if (diff <= smallestDiff)
             {
                 smallestDiff = diff;
-                nearest = point.Location;
+                nearest = point;
             }
             else
             {
@@ -209,7 +261,7 @@ public class RecordingProcessingJob
         return nearest;
     }
 
-    private sealed record GpsPointDto(Point Location, DateTime CapturedAt);
+    private sealed record GpsPointDto(Point Location, DateTime CapturedAt, int? AudioOffsetMs);
 
     private sealed record CheckPlateLookupDto(long Id, string NormalizedPlate, string? BankName, string? VehicleType);
 }
