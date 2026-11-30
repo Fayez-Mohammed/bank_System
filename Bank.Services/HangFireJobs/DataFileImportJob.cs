@@ -356,6 +356,30 @@ public class DataFileImportJob
         else if (header.Contains("تاريخ") || header.Contains("التسجيل")) map.RecordedAtCol = index;
     }
 
+    private static string Truncate(string value, int maxLength) =>
+        value.Length <= maxLength ? value : value[..maxLength];
+
+    private static object TruncateOrDbNull(string? value, int maxLength) =>
+        string.IsNullOrWhiteSpace(value) ? DBNull.Value : Truncate(value, maxLength);
+
+    private static void PopulateRowValues(
+        object?[] values, Guid dataFileId, Guid userId, string rawPlate,
+        string? vehicleType, string? district, string? street, string? location,
+        string? recordedAt, string? notes, string? recorderName)
+    {
+        values[0] = dataFileId;
+        values[1] = userId;
+        values[2] = Truncate(rawPlate, 150);
+        values[3] = Truncate(PlateNormalizer.Normalize(rawPlate), 100);
+        values[4] = TruncateOrDbNull(vehicleType, 1000);
+        values[5] = TruncateOrDbNull(district, 500);
+        values[6] = TruncateOrDbNull(street, 500);
+        values[7] = TruncateOrDbNull(location, 2000);
+        values[8] = TruncateOrDbNull(recordedAt, 500);
+        values[9] = TruncateOrDbNull(notes, 2000);
+        values[10] = TruncateOrDbNull(recorderName, 500);
+    }
+
     private interface IRowCounter
     {
         int TotalReadRows { get; }
@@ -386,26 +410,20 @@ public class DataFileImportJob
                 if (string.IsNullOrWhiteSpace(rawPlate) || rawPlate == "1" || rawPlate.Contains("لوحة"))
                     continue;
 
-                _currentValues[0] = _dataFileId;
-                _currentValues[1] = _userId;
-                _currentValues[2] = rawPlate;
-                _currentValues[3] = PlateNormalizer.Normalize(rawPlate);
-                _currentValues[4] = _map.VehicleTypeCol != -1 ? _reader.GetValue(_map.VehicleTypeCol)?.ToString()?.Trim() : DBNull.Value;
-                _currentValues[5] = _map.DistrictCol != -1 ? _reader.GetValue(_map.DistrictCol)?.ToString()?.Trim() : DBNull.Value;
-                _currentValues[6] = _map.StreetCol != -1 ? _reader.GetValue(_map.StreetCol)?.ToString()?.Trim() : DBNull.Value;
-                _currentValues[7] = _map.GpsCol != -1 ? _reader.GetValue(_map.GpsCol)?.ToString()?.Trim() : DBNull.Value;
-
-                var recordedAtRaw = _map.RecordedAtCol != -1 ? _reader.GetValue(_map.RecordedAtCol)?.ToString()?.Trim() : null;
-                _currentValues[8] = !string.IsNullOrWhiteSpace(recordedAtRaw) ? recordedAtRaw : DBNull.Value;
-
-                _currentValues[9] = _map.NotesCol != -1 ? _reader.GetValue(_map.NotesCol)?.ToString()?.Trim() : DBNull.Value;
-                _currentValues[10] = _map.RecorderNameCol != -1 ? _reader.GetValue(_map.RecorderNameCol)?.ToString()?.Trim() : DBNull.Value;
-
+                PopulateCurrentRow(rawPlate);
                 TotalReadRows++;
                 return true;
             }
             return false;
         }
+
+        private void PopulateCurrentRow(string rawPlate) =>
+            PopulateRowValues(
+                _currentValues, _dataFileId, _userId, rawPlate,
+                Cell(_map.VehicleTypeCol), Cell(_map.DistrictCol), Cell(_map.StreetCol),
+                Cell(_map.GpsCol), Cell(_map.RecordedAtCol), Cell(_map.NotesCol), Cell(_map.RecorderNameCol));
+
+        private string? Cell(int col) => col != -1 ? _reader.GetValue(col)?.ToString()?.Trim() : null;
 
         public override object this[int ordinal] => GetValue(ordinal);
         public override object this[string name] => GetValue(GetOrdinal(name));
@@ -464,26 +482,20 @@ public class DataFileImportJob
                 if (string.IsNullOrWhiteSpace(rawPlate) || rawPlate == "1" || rawPlate.Contains("لوحة"))
                     continue;
 
-                _currentValues[0] = _dataFileId;
-                _currentValues[1] = _userId;
-                _currentValues[2] = rawPlate;
-                _currentValues[3] = PlateNormalizer.Normalize(rawPlate);
-                _currentValues[4] = _map.VehicleTypeCol != -1 ? _csv.GetField(_map.VehicleTypeCol)?.Trim() : DBNull.Value;
-                _currentValues[5] = _map.DistrictCol != -1 ? _csv.GetField(_map.DistrictCol)?.Trim() : DBNull.Value;
-                _currentValues[6] = _map.StreetCol != -1 ? _csv.GetField(_map.StreetCol)?.Trim() : DBNull.Value;
-                _currentValues[7] = _map.GpsCol != -1 ? _csv.GetField(_map.GpsCol)?.Trim() : DBNull.Value;
-
-                var recordedAtRaw = _map.RecordedAtCol != -1 ? _csv.GetField(_map.RecordedAtCol)?.Trim() : null;
-                _currentValues[8] = !string.IsNullOrWhiteSpace(recordedAtRaw) ? recordedAtRaw : DBNull.Value;
-
-                _currentValues[9] = _map.NotesCol != -1 ? _csv.GetField(_map.NotesCol)?.Trim() : DBNull.Value;
-                _currentValues[10] = _map.RecorderNameCol != -1 ? _csv.GetField(_map.RecorderNameCol)?.Trim() : DBNull.Value;
-
+                PopulateCurrentRow(rawPlate);
                 TotalReadRows++;
                 return true;
             }
             return false;
         }
+
+        private void PopulateCurrentRow(string rawPlate) =>
+            PopulateRowValues(
+                _currentValues, _dataFileId, _userId, rawPlate,
+                Cell(_map.VehicleTypeCol), Cell(_map.DistrictCol), Cell(_map.StreetCol),
+                Cell(_map.GpsCol), Cell(_map.RecordedAtCol), Cell(_map.NotesCol), Cell(_map.RecorderNameCol));
+
+        private string? Cell(int col) => col != -1 ? _csv.GetField(col)?.Trim() : null;
 
         public override object this[int ordinal] => GetValue(ordinal);
         public override object this[string name] => GetValue(GetOrdinal(name));

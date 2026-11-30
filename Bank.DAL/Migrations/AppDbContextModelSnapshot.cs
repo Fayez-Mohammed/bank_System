@@ -947,30 +947,30 @@ namespace Bank.DAL.Migrations
                         .HasColumnName("data_file_id");
 
                     b.Property<string>("District")
-                        .HasMaxLength(150)
-                        .HasColumnType("character varying(150)")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
                         .HasColumnName("district");
 
                     b.Property<string>("Location")
-                        .HasMaxLength(500)
-                        .HasColumnType("character varying(500)")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)")
                         .HasColumnName("location");
 
                     b.Property<string>("NormalizedPlate")
                         .IsRequired()
-                        .HasMaxLength(30)
-                        .HasColumnType("character varying(30)")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
                         .HasColumnName("normalized_plate");
 
                     b.Property<string>("Notes")
-                        .HasMaxLength(500)
-                        .HasColumnType("character varying(500)")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)")
                         .HasColumnName("notes");
 
                     b.Property<string>("RawPlate")
                         .IsRequired()
-                        .HasMaxLength(50)
-                        .HasColumnType("character varying(50)")
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)")
                         .HasColumnName("raw_plate");
 
                     b.Property<string>("RecordedAt")
@@ -979,13 +979,13 @@ namespace Bank.DAL.Migrations
                         .HasColumnName("recorded_at");
 
                     b.Property<string>("RecorderName")
-                        .HasMaxLength(150)
-                        .HasColumnType("character varying(150)")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
                         .HasColumnName("recorder_name");
 
                     b.Property<string>("Street")
-                        .HasMaxLength(150)
-                        .HasColumnType("character varying(150)")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
                         .HasColumnName("street");
 
                     b.Property<Guid?>("UserId")
@@ -993,8 +993,8 @@ namespace Bank.DAL.Migrations
                         .HasColumnName("user_id");
 
                     b.Property<string>("VehicleType")
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
                         .HasColumnName("vehicle_type");
 
                     b.HasKey("Id");
@@ -1298,8 +1298,8 @@ namespace Bank.DAL.Migrations
                         .HasColumnName("data_file_name");
 
                     b.Property<string>("District")
-                        .HasMaxLength(150)
-                        .HasColumnType("character varying(150)")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
                         .HasColumnName("district");
 
                     b.Property<string>("ExtraDataJson")
@@ -1311,8 +1311,8 @@ namespace Bank.DAL.Migrations
                         .HasColumnName("latitude");
 
                     b.Property<string>("LocationLink")
-                        .HasMaxLength(500)
-                        .HasColumnType("character varying(500)")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)")
                         .HasColumnName("location_link");
 
                     b.Property<double?>("Longitude")
@@ -1325,39 +1325,39 @@ namespace Bank.DAL.Migrations
 
                     b.Property<string>("NormalizedPlate")
                         .IsRequired()
-                        .HasMaxLength(30)
-                        .HasColumnType("character varying(30)")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
                         .HasColumnName("normalized_plate");
 
                     b.Property<string>("Notes")
-                        .HasMaxLength(500)
-                        .HasColumnType("character varying(500)")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)")
                         .HasColumnName("notes");
 
                     b.Property<string>("RawPlate")
                         .IsRequired()
-                        .HasMaxLength(50)
-                        .HasColumnType("character varying(50)")
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)")
                         .HasColumnName("raw_plate");
 
                     b.Property<string>("RecordedAt")
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
                         .HasColumnName("recorded_at");
 
                     b.Property<string>("RecorderName")
-                        .HasMaxLength(150)
-                        .HasColumnType("character varying(150)")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
                         .HasColumnName("recorder_name");
 
                     b.Property<string>("Street")
-                        .HasMaxLength(150)
-                        .HasColumnType("character varying(150)")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
                         .HasColumnName("street");
 
                     b.Property<string>("VehicleType")
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
                         .HasColumnName("vehicle_type");
 
                     b.HasKey("Id");
@@ -1379,23 +1379,23 @@ namespace Bank.DAL.Migrations
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
 
                     b.Property<string>("FoundDistrict")
-                        .HasMaxLength(150)
-                        .HasColumnType("character varying(150)")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
                         .HasColumnName("found_district");
 
                     b.Property<string>("FoundRecordedAt")
-                        .HasMaxLength(50)
-                        .HasColumnType("character varying(50)")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
                         .HasColumnName("found_recorded_at");
 
                     b.Property<string>("FoundStreet")
-                        .HasMaxLength(150)
-                        .HasColumnType("character varying(150)")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
                         .HasColumnName("found_street");
 
                     b.Property<string>("FoundVehicleType")
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
                         .HasColumnName("found_vehicle_type");
 
                     b.Property<long>("HistoricalPlateId")
@@ -1403,8 +1403,8 @@ namespace Bank.DAL.Migrations
                         .HasColumnName("historical_plate_id");
 
                     b.Property<string>("Location")
-                        .HasMaxLength(500)
-                        .HasColumnType("character varying(500)")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)")
                         .HasColumnName("location");
 
                     b.Property<DateTime>("MatchedAt")
@@ -1415,8 +1415,8 @@ namespace Bank.DAL.Migrations
 
                     b.Property<string>("NormalizedPlate")
                         .IsRequired()
-                        .HasMaxLength(30)
-                        .HasColumnType("character varying(30)")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
                         .HasColumnName("normalized_plate");
 
                     b.Property<Guid>("ReferralJobId")

@@ -15,12 +15,12 @@ public class MatchResultConfiguration : BaseEntityLongConfiguration<MatchResult>
 
         builder.Property(x => x.ReferralJobId).HasColumnName("referral_job_id").IsRequired();
         builder.Property(x => x.HistoricalPlateId).HasColumnName("historical_plate_id").IsRequired();
-        builder.Property(x => x.NormalizedPlate).HasColumnName("normalized_plate").HasMaxLength(30).IsRequired();
-        builder.Property(x => x.FoundVehicleType).HasColumnName("found_vehicle_type").HasMaxLength(100);
-        builder.Property(x => x.FoundDistrict).HasColumnName("found_district").HasMaxLength(150);
-        builder.Property(x => x.FoundStreet).HasColumnName("found_street").HasMaxLength(150);
-        builder.Property(x => x.Location).HasColumnName("location").HasMaxLength(500);
-        builder.Property(x => x.FoundRecordedAt).HasColumnName("found_recorded_at").HasMaxLength(50);
+        builder.Property(x => x.NormalizedPlate).HasColumnName("normalized_plate").HasMaxLength(100).IsRequired();
+        builder.Property(x => x.FoundVehicleType).HasColumnName("found_vehicle_type").HasMaxLength(1000);
+        builder.Property(x => x.FoundDistrict).HasColumnName("found_district").HasMaxLength(500);
+        builder.Property(x => x.FoundStreet).HasColumnName("found_street").HasMaxLength(500);
+        builder.Property(x => x.Location).HasColumnName("location").HasMaxLength(2000);
+        builder.Property(x => x.FoundRecordedAt).HasColumnName("found_recorded_at").HasMaxLength(500);
         builder.Property(x => x.SourceDataFileId).HasColumnName("source_data_file_id").IsRequired();
         builder.Property(x => x.MatchedAt).HasColumnName("matched_at").HasDefaultValueSql("now()").IsRequired();
 

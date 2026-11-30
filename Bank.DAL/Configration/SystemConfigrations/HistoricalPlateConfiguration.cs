@@ -15,23 +15,21 @@ public class HistoricalPlateConfiguration : BaseEntityLongConfiguration<Historic
 
         builder.Property(x => x.DataFileId).HasColumnName("data_file_id").IsRequired();
         builder.Property(x => x.UserId).HasColumnName("user_id");
-        builder.Property(x => x.RawPlate).HasColumnName("raw_plate").HasMaxLength(50).IsRequired();
-        builder.Property(x => x.NormalizedPlate).HasColumnName("normalized_plate").HasMaxLength(30).IsRequired();
-        builder.Property(x => x.VehicleType).HasColumnName("vehicle_type").HasMaxLength(100);
-        builder.Property(x => x.District).HasColumnName("district").HasMaxLength(150);
-        builder.Property(x => x.Street).HasColumnName("street").HasMaxLength(150);
+        builder.Property(x => x.RawPlate).HasColumnName("raw_plate").HasMaxLength(150).IsRequired();
+        builder.Property(x => x.NormalizedPlate).HasColumnName("normalized_plate").HasMaxLength(100).IsRequired();
+        builder.Property(x => x.VehicleType).HasColumnName("vehicle_type").HasMaxLength(1000);
+        builder.Property(x => x.District).HasColumnName("district").HasMaxLength(500);
+        builder.Property(x => x.Street).HasColumnName("street").HasMaxLength(500);
         builder.Property(x => x.RecordedAt)
-    .HasColumnName("recorded_at")
-    .HasMaxLength(500);
+            .HasColumnName("recorded_at")
+            .HasMaxLength(500);
         builder.Property(x => x.Location)
             .HasColumnName("location")
-            .HasMaxLength(500)
+            .HasMaxLength(2000)
             .IsRequired(false);
-            //.HasMaxLength(500)
-           // .IsRequired(false);
 
-        builder.Property(x => x.Notes).HasColumnName("notes").HasMaxLength(500);
-        builder.Property(x => x.RecorderName).HasColumnName("recorder_name").HasMaxLength(150);
+        builder.Property(x => x.Notes).HasColumnName("notes").HasMaxLength(2000);
+        builder.Property(x => x.RecorderName).HasColumnName("recorder_name").HasMaxLength(500);
 
 
         // الفرز بيعمل JOIN على normalized_plate وبعدين بيفلتر بالملف، فـ data_file_id

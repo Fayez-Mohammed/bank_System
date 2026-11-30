@@ -58,16 +58,16 @@ public class MapUploadedPlateRowConfiguration : BaseEntityLongConfiguration<MapU
 
         builder.Property(x => x.MapUploadedFileId).HasColumnName("map_uploaded_file_id").IsRequired();
 
-        builder.Property(x => x.RawPlate).HasColumnName("raw_plate").HasMaxLength(50).IsRequired();
-        builder.Property(x => x.NormalizedPlate).HasColumnName("normalized_plate").HasMaxLength(30).IsRequired();
-        builder.Property(x => x.VehicleType).HasColumnName("vehicle_type").HasMaxLength(100);
-        builder.Property(x => x.District).HasColumnName("district").HasMaxLength(150);
-        builder.Property(x => x.Street).HasColumnName("street").HasMaxLength(150);
-        builder.Property(x => x.Notes).HasColumnName("notes").HasMaxLength(500);
-        builder.Property(x => x.RecorderName).HasColumnName("recorder_name").HasMaxLength(150);
-        builder.Property(x => x.RecordedAt).HasColumnName("recorded_at").HasMaxLength(100);
+        builder.Property(x => x.RawPlate).HasColumnName("raw_plate").HasMaxLength(150).IsRequired();
+        builder.Property(x => x.NormalizedPlate).HasColumnName("normalized_plate").HasMaxLength(100).IsRequired();
+        builder.Property(x => x.VehicleType).HasColumnName("vehicle_type").HasMaxLength(1000);
+        builder.Property(x => x.District).HasColumnName("district").HasMaxLength(500);
+        builder.Property(x => x.Street).HasColumnName("street").HasMaxLength(500);
+        builder.Property(x => x.Notes).HasColumnName("notes").HasMaxLength(2000);
+        builder.Property(x => x.RecorderName).HasColumnName("recorder_name").HasMaxLength(500);
+        builder.Property(x => x.RecordedAt).HasColumnName("recorded_at").HasMaxLength(500);
 
-        builder.Property(x => x.LocationLink).HasColumnName("location_link").HasMaxLength(500);
+        builder.Property(x => x.LocationLink).HasColumnName("location_link").HasMaxLength(2000);
         builder.Property(x => x.Latitude).HasColumnName("latitude");
         builder.Property(x => x.Longitude).HasColumnName("longitude");
 
