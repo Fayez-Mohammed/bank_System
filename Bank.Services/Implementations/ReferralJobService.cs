@@ -608,26 +608,61 @@ public class ReferralJobService : IReferralJobService
             return ApiResponse<AppendUnmatchedResultDto>.Fail("مفيش ملف تشيك نشط حاليًا تقدر تلحق فيه.", null, 400);
         }
 
-        var unmatchedPlates = await _dbContext.ReferralPlates
+        // 1) نجيب كل لوحات الإحالة غير المستبعدة ومعاها ExtraDataJson (عشان نطلع منها نوع المركبة والشاصي للمفرز وغير المفرز)
+        var referralPlates = await _dbContext.ReferralPlates
             .AsNoTracking()
-            .Where(p => p.ReferralJobId == referralJobId && p.Status == ReferralPlateStatus.Unmatched)
-            .Select(p => new { p.RawPlate, p.NormalizedPlate })
+            .Where(p => p.ReferralJobId == referralJobId && p.Status != ReferralPlateStatus.Skipped)
+            .Select(p => new { p.RawPlate, p.NormalizedPlate, p.Status, p.ExtraDataJson })
             .ToListAsync(cancellationToken);
 
-        // اللوحات المفرزة (matched) بترجع من match_results، والقيمة الخام بتتاخد من
-        // HistoricalPlate.RawPlate بتاعها — دي اللوحة زي ما اتلاقت فعليًا في الداتا التاريخية.
+        var extraByPlate = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        foreach (var p in referralPlates)
+        {
+            extraByPlate.TryAdd(p.NormalizedPlate, p.ExtraDataJson);
+        }
+
+        // 2) اللوحات المفرزة (matched) بترجع من match_results مع FoundVehicleType كـ fallback لو ملف الإحالة مفيهوش نوع،
+        // والقيمة الخام بتتاخد من HistoricalPlate.RawPlate بتاعها — دي اللوحة زي ما اتلاقت فعليًا في الداتا التاريخية.
         var matchedPlates = await _dbContext.MatchResults
             .AsNoTracking()
             .Where(m => m.ReferralJobId == referralJobId)
-            .Select(m => new { RawPlate = m.HistoricalPlate.RawPlate, m.NormalizedPlate })
+            .Select(m => new
+            {
+                RawPlate = m.HistoricalPlate.RawPlate,
+                m.NormalizedPlate,
+                m.FoundVehicleType
+            })
             .ToListAsync(cancellationToken);
 
-        // دمج مفرزة + غير مفرزة، وإزالة التكرار بالـ NormalizedPlate (أول ظهور بيكسب) —
+        // 3) دمج مفرزة + غير مفرزة بدون تكرار بالـ NormalizedPlate —
         // لأن اللوحة الواحدة ممكن يكون ليها أكتر من صف matched لو اتلاقت في أكتر من ملف داتا.
-        var combinedByPlate = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var p in matchedPlates.Concat(unmatchedPlates))
+        var combinedByPlate = new Dictionary<string, (string RawPlate, string? VehicleType, string? ChassisNumber)>(
+            StringComparer.OrdinalIgnoreCase);
+
+        foreach (var m in matchedPlates)
         {
-            combinedByPlate.TryAdd(p.NormalizedPlate, p.RawPlate);
+            extraByPlate.TryGetValue(m.NormalizedPlate, out var extraJson);
+            var (referralVehicleType, chassis) = ExtractCheckPlateExtras(extraJson);
+
+            // الأولوية لنوع المركبة اللي في ملف الإحالة/الشهادة، ولو فاضي ناخد بتاع ملف الداتا
+            var vehicleType = referralVehicleType ?? m.FoundVehicleType;
+
+            if (!combinedByPlate.TryGetValue(m.NormalizedPlate, out var existing))
+            {
+                combinedByPlate[m.NormalizedPlate] = (m.RawPlate, vehicleType, chassis);
+            }
+            else if (string.IsNullOrWhiteSpace(existing.VehicleType) && !string.IsNullOrWhiteSpace(vehicleType))
+            {
+                combinedByPlate[m.NormalizedPlate] = (existing.RawPlate, vehicleType, existing.ChassisNumber ?? chassis);
+            }
+        }
+
+        foreach (var u in referralPlates.Where(p => p.Status == ReferralPlateStatus.Unmatched))
+        {
+            if (combinedByPlate.ContainsKey(u.NormalizedPlate)) continue;
+
+            var (referralVehicleType, chassis) = ExtractCheckPlateExtras(u.ExtraDataJson);
+            combinedByPlate[u.NormalizedPlate] = (u.RawPlate, referralVehicleType, chassis);
         }
 
         if (combinedByPlate.Count == 0)
@@ -647,14 +682,16 @@ public class ReferralJobService : IReferralJobService
 
         if (toAppend.Count > 0)
         {
-            var bankName = string.IsNullOrWhiteSpace(request.BankName) ? "غير محدد" : request.BankName.Trim();
+            var bankName = string.IsNullOrWhiteSpace(request.BankName) ? "غير محدد" : TextUtil.Truncate(request.BankName.Trim(), 150)!;
 
             var newCheckPlates = toAppend.Select(p => new CheckPlate
             {
                 CheckFileId = activeCheckFile.Id,
-                RawPlate = p.Value,
-                NormalizedPlate = p.Key,
-                BankName = bankName
+                RawPlate = TextUtil.Truncate(p.Value.RawPlate, 50)!,
+                NormalizedPlate = TextUtil.Truncate(p.Key, 30)!,
+                BankName = bankName,
+                VehicleType = TextUtil.Truncate(p.Value.VehicleType, 1000),
+                ChassisNumber = TextUtil.Truncate(p.Value.ChassisNumber, 100)
             });
 
             await _dbContext.CheckPlates.AddRangeAsync(newCheckPlates, cancellationToken);
@@ -851,15 +888,10 @@ public class ReferralJobService : IReferralJobService
         _ = await GetJobInScopeAsync(referralJobId, currentUserId, cancellationToken)
             ?? throw new KeyNotFoundException("عملية الفرز غير موجودة.");
 
-        var rows = await _dbContext.ReferralPlates
-            .AsNoTracking()
-            .Where(p => p.ReferralJobId == referralJobId && p.Status == ReferralPlateStatus.Unmatched)
-            .OrderBy(p => p.NormalizedPlate)
-            .Select(p => new { p.RawPlate, p.NormalizedPlate })
-            .ToListAsync(cancellationToken);
+        var rows = await GetUnmatchedExportRowsAsync(referralJobId, cancellationToken);
 
         using var workbook = new XLWorkbook();
-        WriteUnmatchedSheet(workbook, "غير مفرزة", rows.Select(r => (r.RawPlate, r.NormalizedPlate)).ToList());
+        WriteUnmatchedSheet(workbook, "غير مفرزة", rows);
 
         using var stream = new MemoryStream();
         workbook.SaveAs(stream);
@@ -873,17 +905,11 @@ public class ReferralJobService : IReferralJobService
             ?? throw new KeyNotFoundException("عملية الفرز غير موجودة.");
 
         var matchedData = await BuildResultsAsync(job, cancellationToken);
-
-        var unmatchedRows = await _dbContext.ReferralPlates
-            .AsNoTracking()
-            .Where(p => p.ReferralJobId == referralJobId && p.Status == ReferralPlateStatus.Unmatched)
-            .OrderBy(p => p.NormalizedPlate)
-            .Select(p => new { p.RawPlate, p.NormalizedPlate })
-            .ToListAsync(cancellationToken);
+        var unmatchedRows = await GetUnmatchedExportRowsAsync(referralJobId, cancellationToken);
 
         using var workbook = new XLWorkbook();
         WriteMatchedSheet(workbook, "التطابقات", matchedData);
-        WriteUnmatchedSheet(workbook, "غير مفرزة", unmatchedRows.Select(r => (r.RawPlate, r.NormalizedPlate)).ToList());
+        WriteUnmatchedSheet(workbook, "غير مفرزة", unmatchedRows);
 
         using var stream = new MemoryStream();
         workbook.SaveAs(stream);
@@ -1532,19 +1558,36 @@ public class ReferralJobService : IReferralJobService
     //    sheet.Column(1).Width = 14;
     //    sheet.SheetView.FreezeColumns(1);
     //}
-    private static void WriteUnmatchedSheet(XLWorkbook workbook, string sheetName, List<(string RawPlate, string NormalizedPlate)> rows)
+    private async Task<List<(string NormalizedPlate, string? VehicleType)>> GetUnmatchedExportRowsAsync(
+        Guid referralJobId, CancellationToken cancellationToken)
+    {
+        var rows = await _dbContext.ReferralPlates
+            .AsNoTracking()
+            .Where(p => p.ReferralJobId == referralJobId && p.Status == ReferralPlateStatus.Unmatched)
+            .OrderBy(p => p.NormalizedPlate)
+            .Select(p => new { p.NormalizedPlate, p.ExtraDataJson })
+            .ToListAsync(cancellationToken);
+
+        return rows
+            .Select(r => (r.NormalizedPlate, ExtractCheckPlateExtras(r.ExtraDataJson).VehicleType))
+            .ToList();
+    }
+
+    private static void WriteUnmatchedSheet(
+        XLWorkbook workbook, string sheetName, List<(string NormalizedPlate, string? VehicleType)> rows)
     {
         var sheet = workbook.Worksheets.Add(sheetName);
         sheet.RightToLeft = true;
 
-        sheet.Cell(1, 1).Value = "اللوحة كما أُدخلت";
-        sheet.Cell(1, 2).Value = "اللوحة بعد التطبيع";
+        sheet.Cell(1, 1).Value = "اللوحة";
+        sheet.Cell(1, 2).Value = "النوع";
+        sheet.Row(1).Style.Font.Bold = true;
 
         var r = 2;
         foreach (var row in rows)
         {
-            sheet.Cell(r, 1).Value = row.RawPlate;
-            sheet.Cell(r, 2).Value = row.NormalizedPlate;
+            sheet.Cell(r, 1).Value = row.NormalizedPlate;
+            sheet.Cell(r, 2).Value = row.VehicleType;
             r++;
         }
         sheet.Columns().AdjustToContents();
@@ -1559,6 +1602,90 @@ public class ReferralJobService : IReferralJobService
         if (!AllowedExtensions.Contains(extension))
         {
             return $"صيغة الملف غير مدعومة. المسموح: {string.Join(", ", AllowedExtensions)}";
+        }
+
+        return null;
+    }
+
+    private static readonly string[] VehicleTypeKeys =
+    {
+        "نوع السيارة", "نوع المركبة", "النوع", "التصنيف", "asset type", "vehicle type", "vehicletype", "type"
+    };
+
+    private static readonly string[] MakeKeys =
+    {
+        "الماركة", "الماركه", "الشركة المصنعة", "المصنع", "ماركة", "make", "brand"
+    };
+
+    private static readonly string[] ModelKeys =
+    {
+        "طراز المركبة", "موديل السيارة", "الطراز", "الموديل", "طراز", "تراز", "موديل", "model"
+    };
+
+    private static readonly string[] ChassisKeys =
+    {
+        "الشاص", "الشاصي", "رقم الشاصي", "رقم الهيكل", "الهيكل", "chassis", "chasis", "vin"
+    };
+
+    private static (string? VehicleType, string? ChassisNumber) ExtractCheckPlateExtras(string? extraJson)
+    {
+        if (string.IsNullOrWhiteSpace(extraJson)) return (null, null);
+
+        Dictionary<string, string?>? extra;
+        try
+        {
+            extra = JsonSerializer.Deserialize<Dictionary<string, string?>>(extraJson);
+        }
+        catch (JsonException)
+        {
+            return (null, null);
+        }
+
+        if (extra is null || extra.Count == 0) return (null, null);
+
+        var make = FindExtraValue(extra, MakeKeys);
+        var model = FindExtraValue(extra, ModelKeys);
+        var directType = FindExtraValue(extra, VehicleTypeKeys);
+
+        // لو فيه ماركة وموديل (زي ملفات الشهادات): ندمجهم مع بعض، وإلا ناخد عمود النوع/الطراز
+        string? vehicleType;
+        if (!string.IsNullOrWhiteSpace(make) && !string.IsNullOrWhiteSpace(model))
+        {
+            vehicleType = model.Contains(make, StringComparison.OrdinalIgnoreCase)
+                ? model
+                : $"{make} {model}";
+        }
+        else
+        {
+            vehicleType = directType ?? model ?? make;
+        }
+
+        var chassis = FindExtraValue(extra, ChassisKeys);
+        return (vehicleType, chassis);
+    }
+
+    private static string? FindExtraValue(Dictionary<string, string?> extra, string[] keywords)
+    {
+        // 1) مطابقة تامة أولاً
+        foreach (var key in keywords)
+        {
+            foreach (var kv in extra)
+            {
+                if (string.IsNullOrWhiteSpace(kv.Value)) continue;
+                if (string.Equals(kv.Key.Trim(), key, StringComparison.OrdinalIgnoreCase))
+                    return kv.Value.Trim();
+            }
+        }
+
+        // 2) مطابقة جزئية لو الهيدر فيه كلمات إضافية
+        foreach (var key in keywords)
+        {
+            foreach (var kv in extra)
+            {
+                if (string.IsNullOrWhiteSpace(kv.Value)) continue;
+                if (kv.Key.Contains(key, StringComparison.OrdinalIgnoreCase))
+                    return kv.Value.Trim();
+            }
         }
 
         return null;
