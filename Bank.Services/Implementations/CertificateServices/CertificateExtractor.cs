@@ -898,7 +898,7 @@ public sealed class CertificateExtractor : ICertificateExtractor, IDisposable
                         englishPlateLetters = string.Concat(engTokens);
 
                     // أرقام اللوحة ممكن تكون كلمة واحدة (مثلاً "8060")
-                    // أو ملزوقة بحروف (مثلاً "R4979").
+                    // أو ملزوقة بحروف (مثلاً "R4979")، أو كل رقم Letter منفصل.
                     if (string.IsNullOrEmpty(plateDigits))
                     {
                         var digitWord = hl.FirstOrDefault(l =>
@@ -912,6 +912,16 @@ public sealed class CertificateExtractor : ICertificateExtractor, IDisposable
                                 l.Value.Any(char.IsAsciiLetter));
                             if (mixed != null)
                                 plateDigits = new string(mixed.Value.Where(char.IsAsciiDigit).ToArray());
+                            else
+                            {
+                                var digitChars = string.Concat(
+                                    hl.OrderBy(X0)
+                                      .SelectMany(l => l.Value)
+                                      .Where(char.IsAsciiDigit));
+
+                                if (digitChars.Length >= 3)
+                                    plateDigits = digitChars;
+                            }
                         }
                     }
 
