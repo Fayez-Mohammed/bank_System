@@ -29,6 +29,8 @@ public class LiveCheckHub : Hub
     private readonly IServiceScopeFactory _scopeFactory;
 
     private static readonly TimeSpan AiStopTimeout = TimeSpan.FromSeconds(5);
+    private const string SessionNotActiveEvent = "SessionNotActive";
+    private const string SessionNotActiveSentKey = "SessionNotActiveSent";
 
     public LiveCheckHub(
         ILiveCheckSessionService sessionService, ILiveCheckAiConnector aiConnector,
@@ -47,9 +49,14 @@ public class LiveCheckHub : Hub
 
     public override async Task OnConnectedAsync()
     {
-        if (!await _permissions.CanCheckAsync(GetUserId(), Context.ConnectionAborted))
+        var userId = GetUserId();
+        if (!await _permissions.CanCheckAsync(userId, Context.ConnectionAborted))
+        {
+            _logger.LogWarning("[LiveCheck] Connection rejected (no permission): User={UserId} Conn={ConnId}", userId, Context.ConnectionId);
             throw new HubException("ليس لديك صلاحية التشييك.");
+        }
 
+        _logger.LogInformation("[LiveCheck] Connected: User={UserId} Conn={ConnId}", userId, Context.ConnectionId);
         await base.OnConnectedAsync();
     }
 
@@ -64,9 +71,10 @@ public class LiveCheckHub : Hub
         if (_connections.TryRemove(Context.ConnectionId, out var existingState) && existingState is not null)
         {
             _logger.LogWarning(
-                "Connection {ConnectionId} called StartSession while CheckSession {SessionId} was still active — finalizing old session first",
+                "[LiveCheck] Connection {ConnId} called StartSession while Session={SessionId} was still active — finalizing old session first",
                 Context.ConnectionId, existingState.SessionId);
-            await FinalizeSessionAsync(Context.ConnectionId, existingState);
+            existingState.StopRequested = true;
+            await FinalizeSessionAsync(Context.ConnectionId, existingState, closeReason: "ReplacedByNewStartSession");
         }
 
         Guid? createdSessionId = null;
@@ -77,7 +85,13 @@ public class LiveCheckHub : Hub
             var (session, checkFileId) = await _sessionService.CreateSessionAsync(userId, recorderName, district, street, excelSheetName);
             createdSessionId = session.Id;
 
-            aiSession = await _aiConnector.StartSessionAsync(Context.ConnectionAborted);
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            aiSession = await _aiConnector.StartSessionAsync(session.Id, Context.ConnectionAborted);
+            sw.Stop();
+
+            _logger.LogInformation(
+                "[LiveCheck] Session started: Session={SessionId} User={UserId} Conn={ConnId} CheckFile={CheckFileId} AiConnectMs={Ms}",
+                session.Id, userId, Context.ConnectionId, checkFileId, sw.ElapsedMilliseconds);
 
             state = new LiveCheckConnectionState
             {
@@ -91,6 +105,7 @@ public class LiveCheckHub : Hub
             };
 
             _connections.Add(Context.ConnectionId, state);
+            Context.Items.Remove(SessionNotActiveSentKey);
             state.ListenTask = ListenForDetectionsAsync(Context.ConnectionId, state);
 
             await Clients.Caller.SendAsync("SessionStarted", new
@@ -104,7 +119,7 @@ public class LiveCheckHub : Hub
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Failed to start live check session for user {UserId}", userId);
+            _logger.LogError(ex, "[LiveCheck] Failed to start session for User={UserId} Conn={ConnId} Session={SessionId}", userId, Context.ConnectionId, createdSessionId);
 
             if (createdSessionId.HasValue)
             {
@@ -117,14 +132,15 @@ public class LiveCheckHub : Hub
                 }
                 catch (Exception rollbackEx)
                 {
-                    _logger.LogError(rollbackEx, "Failed to rollback/clean up CheckSession {SessionId}", createdSessionId.Value);
+                    _logger.LogError(rollbackEx, "[LiveCheck] Failed to rollback/clean up Session={SessionId}", createdSessionId.Value);
                 }
             }
 
             if (state is not null && _connections.RemoveIfSame(Context.ConnectionId, state))
             {
                 state.Failed = true;
-                await FinalizeSessionAsync(Context.ConnectionId, state);
+                state.StopRequested = true;
+                await FinalizeSessionAsync(Context.ConnectionId, state, closeReason: "StartSessionFailed");
             }
             else if (state is null && aiSession is not null)
             {
@@ -145,7 +161,37 @@ public class LiveCheckHub : Hub
     public async Task SendAudioChunk(byte[] chunk)
     {
         var state = _connections.Get(Context.ConnectionId);
-        if (state is null) return;
+        if (state is null)
+        {
+            if (!Context.Items.ContainsKey(SessionNotActiveSentKey))
+            {
+                Context.Items[SessionNotActiveSentKey] = true;
+                _logger.LogWarning(
+                    "[LiveCheck] Audio received with NO active session (likely silent reconnect): Conn={ConnId} Bytes={Bytes}",
+                    Context.ConnectionId, chunk?.Length ?? 0);
+
+                await Clients.Caller.SendAsync(SessionNotActiveEvent, new
+                {
+                    message = "انتهت جلسة التشييك أو انقطع الاتصال، يرجى إعادة البدء."
+                });
+            }
+            return;
+        }
+
+        if (chunk is null || chunk.Length == 0) return;
+
+        var count = Interlocked.Increment(ref state.ChunksReceived);
+        Interlocked.Add(ref state.TotalAudioBytes, chunk.Length);
+        var now = DateTime.UtcNow;
+        state.LastChunkAt = now;
+
+        if (count == 1)
+        {
+            state.FirstChunkAt = now;
+            _logger.LogInformation(
+                "[LiveCheck] First audio chunk received: Session={SessionId} Conn={ConnId} Bytes={Bytes}",
+                state.SessionId, Context.ConnectionId, chunk.Length);
+        }
 
         try
         {
@@ -153,7 +199,9 @@ public class LiveCheckHub : Hub
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Failed to forward audio chunk for connection {ConnectionId}", Context.ConnectionId);
+            _logger.LogError(ex,
+                "[LiveCheck] Failed forwarding audio chunk #{ChunkNo} ({Bytes}B): Session={SessionId} Conn={ConnId}",
+                count, chunk.Length, state.SessionId, Context.ConnectionId);
         }
     }
 
@@ -171,18 +219,36 @@ public class LiveCheckHub : Hub
     public async Task StopSession()
     {
         // سحب ذرّي: لو اتسحبت هنا، OnDisconnectedAsync مش هيلاقيها، وأي SendAudioChunk بعدها هتتجاهل بهدوء
-        if (!_connections.TryRemove(Context.ConnectionId, out var state) || state is null) return;
+        if (!_connections.TryRemove(Context.ConnectionId, out var state) || state is null)
+        {
+            _logger.LogWarning("[LiveCheck] StopSession called but no active session found: Conn={ConnId}", Context.ConnectionId);
+            return;
+        }
 
-        await FinalizeSessionAsync(Context.ConnectionId, state);
+        state.StopRequested = true;
+        Context.Items[SessionNotActiveSentKey] = true;
+
+        await FinalizeSessionAsync(Context.ConnectionId, state, closeReason: "ClientStopSession");
         await Clients.Caller.SendAsync("SessionStopped", new { sessionId = state.SessionId });
     }
 
     public override async Task OnDisconnectedAsync(Exception? exception)
     {
-        if (_connections.TryRemove(Context.ConnectionId, out var state) && state is not null)
+        var hasActiveSession = _connections.TryRemove(Context.ConnectionId, out var state) && state is not null;
+
+        // لو exception != null يبقى النت رمش أو عدّى الـ ClientTimeout؛ لو null يبقى فلاتر قفل الاتصال بنفسه
+        _logger.LogWarning(
+            exception,
+            "[LiveCheck] Disconnected: Conn={ConnId} HadActiveSession={HasSession} Session={SessionId} Clean={IsClean} Reason={Error}",
+            Context.ConnectionId, hasActiveSession, state?.SessionId, exception is null, exception?.Message ?? "ClientClosed");
+
+        if (hasActiveSession)
         {
-            _logger.LogInformation("Connection {ConnectionId} dropped unexpectedly — finalizing CheckSession {SessionId}", Context.ConnectionId, state.SessionId);
-            await FinalizeSessionAsync(Context.ConnectionId, state);
+            state!.StopRequested = true;
+            await FinalizeSessionAsync(
+                Context.ConnectionId,
+                state,
+                closeReason: exception is null ? "ClientDisconnectedClean" : "ClientNetworkDrop");
         }
 
         await base.OnDisconnectedAsync(exception);
@@ -229,6 +295,46 @@ public class LiveCheckHub : Hub
                 }
 
                 await _hubContext.Clients.Client(connectionId).SendAsync("PlateChecked", result);
+
+                var plateCount = Interlocked.Increment(ref state.PlatesSentCount);
+                state.LastPlateAt = DateTime.UtcNow;
+                if (plateCount == 1)
+                {
+                    _logger.LogInformation("[LiveCheck] First plate detected: Session={SessionId} Plate={Plate}", state.SessionId, result.NormalizedPlate);
+                }
+            }
+
+            // لو اللوب خلص واليوزر أصلاً ما عملش Stop ولا فصل نت -> الـ AI هو اللي قفل علينا فجأة!
+            if (!state.StopRequested && !state.ListenCts.IsCancellationRequested)
+            {
+                _logger.LogError(
+                    "[LiveCheck] AI closed WebSocket UNEXPECTEDLY mid-session: Session={SessionId} Conn={ConnId} Chunks={Chunks} Plates={Plates}",
+                    state.SessionId, connectionId, state.ChunksReceived, state.PlatesSentCount);
+
+                state.Failed = true;
+                var removedByListener = _connections.RemoveIfSame(connectionId, state);
+
+                try
+                {
+                    await _hubContext.Clients.Client(connectionId).SendAsync("AiDisconnected", new
+                    {
+                        message = "انقطع الاتصال بخدمة التحليل الصوتي، يرجى إعادة البدء."
+                    });
+                }
+                catch (Exception notifyEx)
+                {
+                    _logger.LogDebug(notifyEx, "[LiveCheck] Failed to notify client of unexpected AI close: Session={SessionId} Conn={ConnId}", state.SessionId, connectionId);
+                }
+
+                using var scope = _scopeFactory.CreateScope();
+                await scope.ServiceProvider.GetRequiredService<ILiveCheckSessionService>()
+                    .MarkSessionFailedAsync(state.SessionId, "سيرفر الـ AI أغلق الاتصال بشكل مفاجئ أثناء الجلسة.", CancellationToken.None);
+
+                if (removedByListener)
+                {
+                    await state.AiSession.DisposeAsync();
+                    state.ListenCts.Dispose();
+                }
             }
         }
         catch (OperationCanceledException)
@@ -238,22 +344,39 @@ public class LiveCheckHub : Hub
         catch (Exception ex) when (state.ListenCts.IsCancellationRequested)
         {
             // الإلغاء ممكن يوصل من الـ DB driver كـ exception تاني غير OperationCanceledException
-            _logger.LogWarning(ex, "AI listen loop interrupted by stop for connection {ConnectionId}", connectionId);
+            _logger.LogWarning(ex, "[LiveCheck] AI listen loop interrupted by stop: Session={SessionId} Conn={ConnId}", state.SessionId, connectionId);
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "AI listen loop failed for connection {ConnectionId}", connectionId);
+            _logger.LogError(ex, "[LiveCheck] AI listen loop failed: Session={SessionId} Conn={ConnId} Chunks={Chunks} Plates={Plates}",
+                state.SessionId, connectionId, state.ChunksReceived, state.PlatesSentCount);
             state.Failed = true;
-            await _hubContext.Clients.Client(connectionId).SendAsync("AiDisconnected", new { message = ex.Message });
+            var removedByListener = _connections.RemoveIfSame(connectionId, state);
+
+            try
+            {
+                await _hubContext.Clients.Client(connectionId).SendAsync("AiDisconnected", new { message = ex.Message });
+            }
+            catch (Exception notifyEx)
+            {
+                _logger.LogDebug(notifyEx, "[LiveCheck] Failed to notify client of AI error: Session={SessionId} Conn={ConnId}", state.SessionId, connectionId);
+            }
+
             using var scope = _scopeFactory.CreateScope();
             await scope.ServiceProvider.GetRequiredService<ILiveCheckSessionService>()
                 .MarkSessionFailedAsync(state.SessionId, ex.Message, CancellationToken.None);
-            _connections.RemoveIfSame(connectionId, state);
+
+            if (removedByListener)
+            {
+                await state.AiSession.DisposeAsync();
+                state.ListenCts.Dispose();
+            }
         }
     }
 
-    private async Task FinalizeSessionAsync(string connectionId, LiveCheckConnectionState state)
+    private async Task FinalizeSessionAsync(string connectionId, LiveCheckConnectionState state, string closeReason = "Unknown")
     {
+        var flushTimedOut = false;
         try
         {
             // 1) إرسال stop وانتظار الـ flush بنفس الـ timeout الموحّد
@@ -266,11 +389,12 @@ public class LiveCheckHub : Hub
             }
             catch (OperationCanceledException)
             {
-                _logger.LogWarning("AI stop flush timed out after {Timeout} for connection {ConnectionId}", AiStopTimeout, connectionId);
+                flushTimedOut = true;
+                _logger.LogWarning("[LiveCheck] AI stop flush timed out after {Timeout}: Session={SessionId} Conn={ConnId}", AiStopTimeout, state.SessionId, connectionId);
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "Error during AI stop flush for connection {ConnectionId}", connectionId);
+                _logger.LogWarning(ex, "[LiveCheck] Error during AI stop flush: Session={SessionId} Conn={ConnId}", state.SessionId, connectionId);
             }
 
             // 2) إيقاف اللوب بحد أقصى ثانيتين
@@ -284,7 +408,7 @@ public class LiveCheckHub : Hub
                 }
                 catch (Exception ex)
                 {
-                    _logger.LogWarning(ex, "AI listen loop ended with error/timeout for connection {ConnectionId}", connectionId);
+                    _logger.LogWarning(ex, "[LiveCheck] AI listen loop ended with error/timeout: Session={SessionId} Conn={ConnId}", state.SessionId, connectionId);
                 }
             }
 
@@ -296,7 +420,7 @@ public class LiveCheckHub : Hub
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "Error closing AI session for connection {ConnectionId}", connectionId);
+                _logger.LogWarning(ex, "[LiveCheck] Error closing AI session: Session={SessionId} Conn={ConnId}", state.SessionId, connectionId);
             }
 
             // 4) تحديث حالة الجلسة في الداتابيز
@@ -309,6 +433,19 @@ public class LiveCheckHub : Hub
             await state.AiSession.DisposeAsync();
             if (state.ListenTask is null || state.ListenTask.IsCompleted)
                 state.ListenCts.Dispose();
+
+            var durationSec = (DateTime.UtcNow - state.StartedAt).TotalSeconds;
+            var audioKb = state.TotalAudioBytes / 1024.0;
+            var sinceLastChunkSec = state.LastChunkAt.HasValue ? (DateTime.UtcNow - state.LastChunkAt.Value).TotalSeconds : -1;
+            var sinceLastPlateSec = state.LastPlateAt.HasValue ? (DateTime.UtcNow - state.LastPlateAt.Value).TotalSeconds : -1;
+
+            _logger.LogInformation(
+                "[LiveCheck] Session finalized: Session={SessionId} User={UserId} Conn={ConnId} Reason={Reason} " +
+                "DurationSec={Duration:F1} Chunks={Chunks} AudioKB={AudioKB:F1} Plates={Plates} " +
+                "LastChunkAgoSec={LastChunkAgo:F1} LastPlateAgoSec={LastPlateAgo:F1} FlushTimedOut={TimedOut} Failed={Failed}",
+                state.SessionId, state.UserId, connectionId, closeReason,
+                durationSec, state.ChunksReceived, audioKb, state.PlatesSentCount,
+                sinceLastChunkSec, sinceLastPlateSec, flushTimedOut, state.Failed);
         }
     }
 

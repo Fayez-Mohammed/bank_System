@@ -28,5 +28,5 @@ public interface ILiveCheckAiSession : IAsyncDisposable
 
 public interface ILiveCheckAiConnector
 {
-    Task<ILiveCheckAiSession> StartSessionAsync(CancellationToken cancellationToken = default);
+    Task<ILiveCheckAiSession> StartSessionAsync(Guid sessionId, CancellationToken cancellationToken = default);
 }

@@ -35,7 +35,7 @@ public class WebSocketLiveCheckAiConnector : ILiveCheckAiConnector
         _loggerFactory = loggerFactory;
     }
 
-    public async Task<ILiveCheckAiSession> StartSessionAsync(CancellationToken cancellationToken = default)
+    public async Task<ILiveCheckAiSession> StartSessionAsync(Guid sessionId, CancellationToken cancellationToken = default)
     {
         var url = _configuration["LiveCheckAi:WebSocketUrl"]
             ?? throw new InvalidOperationException("LiveCheckAi:WebSocketUrl مش متظبطة في appsettings.");
@@ -46,7 +46,7 @@ public class WebSocketLiveCheckAiConnector : ILiveCheckAiConnector
             using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             connectCts.CancelAfter(ConnectTimeout);
             await socket.ConnectAsync(new Uri(url), connectCts.Token);
-            return new WebSocketLiveCheckAiSession(socket, _loggerFactory.CreateLogger<WebSocketLiveCheckAiSession>());
+            return new WebSocketLiveCheckAiSession(socket, sessionId, _loggerFactory.CreateLogger<WebSocketLiveCheckAiSession>());
         }
         catch
         {
@@ -59,29 +59,50 @@ public class WebSocketLiveCheckAiConnector : ILiveCheckAiConnector
 public class WebSocketLiveCheckAiSession : ILiveCheckAiSession
 {
     private readonly ClientWebSocket _socket;
+    private readonly Guid _sessionId;
     private readonly ILogger<WebSocketLiveCheckAiSession> _logger;
     private readonly SemaphoreSlim _sendLock = new(1, 1);
     private int _disposed;
+    private int _droppedAudioLogged;
 
-    public WebSocketLiveCheckAiSession(ClientWebSocket socket, ILogger<WebSocketLiveCheckAiSession> logger)
+    public WebSocketLiveCheckAiSession(ClientWebSocket socket, Guid sessionId, ILogger<WebSocketLiveCheckAiSession> logger)
     {
         _socket = socket;
+        _sessionId = sessionId;
         _logger = logger;
     }
 
     public async Task SendAudioChunkAsync(byte[] chunk, CancellationToken cancellationToken = default)
     {
-        if (Volatile.Read(ref _disposed) == 1 || _socket.State != WebSocketState.Open) return;
+        if (Volatile.Read(ref _disposed) == 1 || _socket.State != WebSocketState.Open)
+        {
+            LogDroppedAudioOnce();
+            return;
+        }
 
         await _sendLock.WaitAsync(cancellationToken);
         try
         {
-            if (Volatile.Read(ref _disposed) == 1 || _socket.State != WebSocketState.Open) return;
+            if (Volatile.Read(ref _disposed) == 1 || _socket.State != WebSocketState.Open)
+            {
+                LogDroppedAudioOnce();
+                return;
+            }
             await _socket.SendAsync(chunk, WebSocketMessageType.Binary, endOfMessage: true, cancellationToken);
         }
         finally
         {
             _sendLock.Release();
+        }
+    }
+
+    private void LogDroppedAudioOnce()
+    {
+        if (Interlocked.Exchange(ref _droppedAudioLogged, 1) == 0)
+        {
+            _logger.LogWarning(
+                "[LiveCheck][AI] Dropping audio chunks because AI WebSocket is not Open: Session={SessionId} State={State} CloseStatus={CloseStatus} Desc={Desc}",
+                _sessionId, _socket.State, _socket.CloseStatus, _socket.CloseStatusDescription);
         }
     }
 
@@ -119,6 +140,9 @@ public class WebSocketLiveCheckAiSession : ILiveCheckAiSession
 
                 if (result.MessageType == WebSocketMessageType.Close)
                 {
+                    _logger.LogInformation(
+                        "[LiveCheck][AI] Received Close frame from AI: Session={SessionId} Status={Status} Desc={Desc}",
+                        _sessionId, result.CloseStatus, result.CloseStatusDescription);
                     yield break;
                 }
 
@@ -178,16 +202,20 @@ public class WebSocketLiveCheckAiSession : ILiveCheckAiSession
                     break;
 
                 case "error":
-                    _logger.LogWarning("AI reported an error: {Message}", message.Message);
+                    _logger.LogWarning("[LiveCheck][AI] AI reported an error: Session={SessionId} Message={Message}", _sessionId, message.Message);
                     break;
 
                 default:
                     // ⭐ أي نوع تاني (session_ready، إلخ) بيتتجاهل بهدوء، مش error —
                     // لو صاحبك ضاف نوع جديد بعدين الكود هنا مش هينكسر.
-                    _logger.LogDebug("Ignoring unsupported AI event type: {Type}", message.Type);
+                    _logger.LogInformation("[LiveCheck][AI] Ignoring unsupported AI event type: Session={SessionId} Type={Type}", _sessionId, message.Type);
                     break;
             }
         }
+
+        _logger.LogInformation(
+            "[LiveCheck][AI] Read loop exited: Session={SessionId} SocketState={State} Cancelled={Cancelled}",
+            _sessionId, _socket.State, cancellationToken.IsCancellationRequested);
     }
 
     public async Task CloseAsync(CancellationToken cancellationToken = default)

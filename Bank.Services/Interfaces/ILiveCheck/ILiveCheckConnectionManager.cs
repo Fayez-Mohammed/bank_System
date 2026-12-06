@@ -24,6 +24,16 @@ public class LiveCheckConnectionState
     public Task ListenTask { get; set; } = Task.CompletedTask;
     // بيتعلّم true لو الـ listen loop فشل وعلّم الجلسة Failed — عشان الإيقاف ميكتبش عليها Completed.
     public bool Failed { get; set; }
+
+    // عدّادات تشخيص خفيفة في الميموري لملخص الجلسة عند الإغلاق.
+    public DateTime StartedAt { get; } = DateTime.UtcNow;
+    public long ChunksReceived;
+    public long TotalAudioBytes;
+    public long PlatesSentCount;
+    public DateTime? FirstChunkAt { get; set; }
+    public DateTime? LastChunkAt { get; set; }
+    public DateTime? LastPlateAt { get; set; }
+    public volatile bool StopRequested;
 }
 
 public interface ILiveCheckConnectionManager
