@@ -28,7 +28,7 @@ public class LiveCheckHub : Hub
     private readonly ILogger<LiveCheckHub> _logger;
     private readonly IServiceScopeFactory _scopeFactory;
 
-    private static readonly TimeSpan AiStopTimeout = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan AiStopTimeout = TimeSpan.FromSeconds(5);
 
     public LiveCheckHub(
         ILiveCheckSessionService sessionService, ILiveCheckAiConnector aiConnector,
@@ -60,14 +60,26 @@ public class LiveCheckHub : Hub
         if (!await _permissions.CanCheckAsync(userId, Context.ConnectionAborted))
             throw new HubException("ليس لديك صلاحية التشييك.");
 
+        // لو فيه جلسة قديمة لسه مفتوحة على نفس الاتصال (مثلاً Start اتنادت من غير Stop)، نقفلها بنظافة الأول
+        if (_connections.TryRemove(Context.ConnectionId, out var existingState) && existingState is not null)
+        {
+            _logger.LogWarning(
+                "Connection {ConnectionId} called StartSession while CheckSession {SessionId} was still active — finalizing old session first",
+                Context.ConnectionId, existingState.SessionId);
+            await FinalizeSessionAsync(Context.ConnectionId, existingState);
+        }
+
         Guid? createdSessionId = null;
+        ILiveCheckAiSession? aiSession = null;
+        LiveCheckConnectionState? state = null;
         try
         {
-
             var (session, checkFileId) = await _sessionService.CreateSessionAsync(userId, recorderName, district, street, excelSheetName);
-            var aiSession = await _aiConnector.StartSessionAsync(Context.ConnectionAborted);
             createdSessionId = session.Id;
-            var state = new LiveCheckConnectionState
+
+            aiSession = await _aiConnector.StartSessionAsync(Context.ConnectionAborted);
+
+            state = new LiveCheckConnectionState
             {
                 SessionId = session.Id,
                 UserId = userId,
@@ -79,18 +91,21 @@ public class LiveCheckHub : Hub
             };
 
             _connections.Add(Context.ConnectionId, state);
-
-            
             state.ListenTask = ListenForDetectionsAsync(Context.ConnectionId, state);
 
-            await Clients.Caller.SendAsync("SessionStarted", new { sessionId = session.Id, displayName = session.DisplayName, recorderName = session.RecorderName ,District = session.District,
+            await Clients.Caller.SendAsync("SessionStarted", new
+            {
+                sessionId = session.Id,
+                displayName = session.DisplayName,
+                recorderName = session.RecorderName,
+                District = session.District,
                 Street = session.Street
             });
         }
         catch (Exception ex)
         {
-         
             _logger.LogError(ex, "Failed to start live check session for user {UserId}", userId);
+
             if (createdSessionId.HasValue)
             {
                 try
@@ -99,15 +114,31 @@ public class LiveCheckHub : Hub
                         createdSessionId.Value,
                         "تعذّر الاتصال بخدمة الـ AI أثناء بدء الجلسة.",
                         CancellationToken.None);
-
-                    // await _sessionService.DeleteSessionAsync(createdSessionId.Value, CancellationToken.None);
                 }
                 catch (Exception rollbackEx)
                 {
                     _logger.LogError(rollbackEx, "Failed to rollback/clean up CheckSession {SessionId}", createdSessionId.Value);
                 }
             }
-            await Clients.Caller.SendAsync("Error", new { message = "تعذّر بدء جلسة التشييك." });
+
+            if (state is not null && _connections.RemoveIfSame(Context.ConnectionId, state))
+            {
+                state.Failed = true;
+                await FinalizeSessionAsync(Context.ConnectionId, state);
+            }
+            else if (state is null && aiSession is not null)
+            {
+                await aiSession.DisposeAsync();
+            }
+
+            try
+            {
+                await Clients.Caller.SendAsync("Error", new { message = "تعذّر بدء جلسة التشييك." });
+            }
+            catch (Exception notifyEx)
+            {
+                _logger.LogDebug(notifyEx, "Failed to notify caller of StartSession error for connection {ConnectionId}", Context.ConnectionId);
+            }
         }
     }
 
@@ -139,8 +170,8 @@ public class LiveCheckHub : Hub
 
     public async Task StopSession()
     {
-        var state = _connections.Get(Context.ConnectionId);
-        if (state is null) return;
+        // سحب ذرّي: لو اتسحبت هنا، OnDisconnectedAsync مش هيلاقيها، وأي SendAudioChunk بعدها هتتجاهل بهدوء
+        if (!_connections.TryRemove(Context.ConnectionId, out var state) || state is null) return;
 
         await FinalizeSessionAsync(Context.ConnectionId, state);
         await Clients.Caller.SendAsync("SessionStopped", new { sessionId = state.SessionId });
@@ -148,8 +179,7 @@ public class LiveCheckHub : Hub
 
     public override async Task OnDisconnectedAsync(Exception? exception)
     {
-        var state = _connections.Get(Context.ConnectionId);
-        if (state is not null)
+        if (_connections.TryRemove(Context.ConnectionId, out var state) && state is not null)
         {
             _logger.LogInformation("Connection {ConnectionId} dropped unexpectedly — finalizing CheckSession {SessionId}", Context.ConnectionId, state.SessionId);
             await FinalizeSessionAsync(Context.ConnectionId, state);
@@ -179,14 +209,14 @@ public class LiveCheckHub : Hub
                         state.SessionId, state.UserId, state.GroupId, state.CheckFileId, state.District, state.Street,
                         state.LastLatitude, state.LastLongitude,
                         new AiPlateDetectedEvent(detected.PlateNumber, detected.VehicleType, detected.TimestampMs),
-                        Bank.Shared.Enums.CheckType.Live, state.ListenCts.Token),
+                        Bank.Shared.Enums.CheckType.Live, CancellationToken.None),
 
                     PlateCorrectionEvent correction => await sessionService.ProcessCorrectionAsync(
-                        state.SessionId, state.CheckFileId, correction.NewPlateNumber, correction.VehicleType, state.ListenCts.Token),
+                        state.SessionId, state.CheckFileId, correction.NewPlateNumber, correction.VehicleType, CancellationToken.None),
 
                     PlateReplacementEvent replacement => await sessionService.ProcessReplacementAsync(
                         state.SessionId, state.CheckFileId, replacement.OldPlateNumber, replacement.NewPlateNumber,
-                        replacement.VehicleType, state.ListenCts.Token),
+                        replacement.VehicleType, CancellationToken.None),
 
                     _ => null
                 };
@@ -218,51 +248,68 @@ public class LiveCheckHub : Hub
             using var scope = _scopeFactory.CreateScope();
             await scope.ServiceProvider.GetRequiredService<ILiveCheckSessionService>()
                 .MarkSessionFailedAsync(state.SessionId, ex.Message, CancellationToken.None);
-            _connections.Remove(connectionId);
+            _connections.RemoveIfSame(connectionId, state);
         }
     }
 
     private async Task FinalizeSessionAsync(string connectionId, LiveCheckConnectionState state)
     {
-        // الـ AI بيمسك آخر كلام لحد ما يتأكد إنه خلص، فلو قفلنا على طول اللوحة اللي اتقالت
-        // قبل الإيقاف مباشرة بتضيع. بنبعت stop ونستنى السيرفر يبعت الباقي ويقفل (بحد أقصى).
         try
         {
-            using var stopCts = new CancellationTokenSource(AiStopTimeout);
-            await state.AiSession.SendStopAsync(stopCts.Token);
-            await Task.WhenAny(state.ListenTask, Task.Delay(AiStopTimeout));
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Error sending stop to AI for connection {ConnectionId}", connectionId);
-        }
+            // 1) إرسال stop وانتظار الـ flush بنفس الـ timeout الموحّد
+            try
+            {
+                using var stopCts = new CancellationTokenSource(AiStopTimeout);
+                await state.AiSession.SendStopAsync(stopCts.Token);
+                if (state.ListenTask is not null)
+                    await state.ListenTask.WaitAsync(stopCts.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                _logger.LogWarning("AI stop flush timed out after {Timeout} for connection {ConnectionId}", AiStopTimeout, connectionId);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Error during AI stop flush for connection {ConnectionId}", connectionId);
+            }
 
-        state.ListenCts.Cancel();
+            // 2) إيقاف اللوب بحد أقصى ثانيتين
+            state.ListenCts.Cancel();
+            if (state.ListenTask is not null)
+            {
+                try
+                {
+                    using var cancelWaitCts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                    await state.ListenTask.WaitAsync(cancelWaitCts.Token);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "AI listen loop ended with error/timeout for connection {ConnectionId}", connectionId);
+                }
+            }
 
-        // WhenAny مش بيوقف الـ listener — لازم نستناه يخلص فعلًا عشان مفيش PlateChecked
-        // أو كتابة في الجلسة توصل بعد ما نقفلها.
-        try
-        {
-            await state.ListenTask;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "AI listen loop ended with error for connection {ConnectionId}", connectionId);
-        }
+            // 3) إغلاق الـ WebSocket بـ timeout (بدل CancellationToken.None)
+            try
+            {
+                using var closeCts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                await state.AiSession.CloseAsync(closeCts.Token);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Error closing AI session for connection {ConnectionId}", connectionId);
+            }
 
-        try
-        {
-            await state.AiSession.CloseAsync(CancellationToken.None);
+            // 4) تحديث حالة الجلسة في الداتابيز
+            if (!state.Failed)
+                await _sessionService.CompleteSessionAsync(state.SessionId, CancellationToken.None);
         }
-        catch (Exception ex)
+        finally
         {
-            _logger.LogWarning(ex, "Error closing AI session for connection {ConnectionId}", connectionId);
+            _connections.RemoveIfSame(connectionId, state);
+            await state.AiSession.DisposeAsync();
+            if (state.ListenTask is null || state.ListenTask.IsCompleted)
+                state.ListenCts.Dispose();
         }
-
-        // لو الـ listener فشل (حتى أثناء الـ stop flush) الجلسة اتعلّمت Failed — منكتبش عليها Completed.
-        if (!state.Failed)
-            await _sessionService.CompleteSessionAsync(state.SessionId, CancellationToken.None);
-        _connections.Remove(connectionId);
     }
 
     private Guid GetUserId() => Guid.Parse(Context.User!.FindFirst(ClaimTypes.NameIdentifier)!.Value);

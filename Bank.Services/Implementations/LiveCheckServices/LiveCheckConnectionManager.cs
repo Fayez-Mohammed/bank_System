@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics.CodeAnalysis;
 using Bank.Services.Interfaces;
 
 namespace Bank.Services.Implementations;
@@ -15,4 +16,10 @@ public class LiveCheckConnectionManager : ILiveCheckConnectionManager
         _connections.TryGetValue(connectionId, out var state) ? state : null;
 
     public void Remove(string connectionId) => _connections.TryRemove(connectionId, out _);
+
+    public bool TryRemove(string connectionId, [NotNullWhen(true)] out LiveCheckConnectionState? state) =>
+        _connections.TryRemove(connectionId, out state);
+
+    public bool RemoveIfSame(string connectionId, LiveCheckConnectionState state) =>
+        _connections.TryRemove(new KeyValuePair<string, LiveCheckConnectionState>(connectionId, state));
 }

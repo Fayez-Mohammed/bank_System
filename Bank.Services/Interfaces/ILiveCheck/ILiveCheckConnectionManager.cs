@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using Bank.Services.Interfaces;
 
 namespace Bank.Services.Interfaces;
@@ -30,4 +31,6 @@ public interface ILiveCheckConnectionManager
     void Add(string connectionId, LiveCheckConnectionState state);
     LiveCheckConnectionState? Get(string connectionId);
     void Remove(string connectionId);
+    bool TryRemove(string connectionId, [NotNullWhen(true)] out LiveCheckConnectionState? state);
+    bool RemoveIfSame(string connectionId, LiveCheckConnectionState state);
 }

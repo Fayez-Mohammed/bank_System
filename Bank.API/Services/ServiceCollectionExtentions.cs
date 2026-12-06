@@ -140,7 +140,10 @@ namespace Bank.API.Services
             services.AddScoped<IRecordingSessionService, RecordingSessionService>();
             services.AddHttpClient<IAiTranscriptionService, AiTranscriptionService>();
 
-            services.AddSignalR();
+            services.AddSignalR(options =>
+            {
+                options.MaximumReceiveMessageSize = 256 * 1024;
+            });
 
             services.AddSingleton<ILiveCheckConnectionManager,LiveCheckConnectionManager>();
 

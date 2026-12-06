@@ -25,6 +25,7 @@ namespace Bank.Services.Implementations;
 /// </summary>
 public class WebSocketLiveCheckAiConnector : ILiveCheckAiConnector
 {
+    private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(10);
     private readonly IConfiguration _configuration;
     private readonly ILoggerFactory _loggerFactory;
 
@@ -40,9 +41,18 @@ public class WebSocketLiveCheckAiConnector : ILiveCheckAiConnector
             ?? throw new InvalidOperationException("LiveCheckAi:WebSocketUrl مش متظبطة في appsettings.");
 
         var socket = new ClientWebSocket();
-        await socket.ConnectAsync(new Uri(url), cancellationToken);
-
-        return new WebSocketLiveCheckAiSession(socket, _loggerFactory.CreateLogger<WebSocketLiveCheckAiSession>());
+        try
+        {
+            using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            connectCts.CancelAfter(ConnectTimeout);
+            await socket.ConnectAsync(new Uri(url), connectCts.Token);
+            return new WebSocketLiveCheckAiSession(socket, _loggerFactory.CreateLogger<WebSocketLiveCheckAiSession>());
+        }
+        catch
+        {
+            socket.Dispose();
+            throw;
+        }
     }
 }
 
@@ -50,6 +60,8 @@ public class WebSocketLiveCheckAiSession : ILiveCheckAiSession
 {
     private readonly ClientWebSocket _socket;
     private readonly ILogger<WebSocketLiveCheckAiSession> _logger;
+    private readonly SemaphoreSlim _sendLock = new(1, 1);
+    private int _disposed;
 
     public WebSocketLiveCheckAiSession(ClientWebSocket socket, ILogger<WebSocketLiveCheckAiSession> logger)
     {
@@ -59,15 +71,35 @@ public class WebSocketLiveCheckAiSession : ILiveCheckAiSession
 
     public async Task SendAudioChunkAsync(byte[] chunk, CancellationToken cancellationToken = default)
     {
-        if (_socket.State != WebSocketState.Open) return;
-        await _socket.SendAsync(chunk, WebSocketMessageType.Binary, endOfMessage: true, cancellationToken);
+        if (Volatile.Read(ref _disposed) == 1 || _socket.State != WebSocketState.Open) return;
+
+        await _sendLock.WaitAsync(cancellationToken);
+        try
+        {
+            if (Volatile.Read(ref _disposed) == 1 || _socket.State != WebSocketState.Open) return;
+            await _socket.SendAsync(chunk, WebSocketMessageType.Binary, endOfMessage: true, cancellationToken);
+        }
+        finally
+        {
+            _sendLock.Release();
+        }
     }
 
     public async Task SendStopAsync(CancellationToken cancellationToken = default)
     {
-        if (_socket.State != WebSocketState.Open) return;
-        var stop = Encoding.UTF8.GetBytes("{\"type\":\"stop\"}");
-        await _socket.SendAsync(stop, WebSocketMessageType.Text, endOfMessage: true, cancellationToken);
+        if (Volatile.Read(ref _disposed) == 1 || _socket.State != WebSocketState.Open) return;
+
+        await _sendLock.WaitAsync(cancellationToken);
+        try
+        {
+            if (Volatile.Read(ref _disposed) == 1 || _socket.State != WebSocketState.Open) return;
+            var stop = Encoding.UTF8.GetBytes("{\"type\":\"stop\"}");
+            await _socket.SendAsync(stop, WebSocketMessageType.Text, endOfMessage: true, cancellationToken);
+        }
+        finally
+        {
+            _sendLock.Release();
+        }
     }
 
     public async IAsyncEnumerable<AiPlateEvent> ReadDetectionsAsync(
@@ -160,16 +192,42 @@ public class WebSocketLiveCheckAiSession : ILiveCheckAiSession
 
     public async Task CloseAsync(CancellationToken cancellationToken = default)
     {
-        // CloseReceived = الـ AI قفل من ناحيته بعد الـ stop — بنكمّل الـ handshake بس.
-        if (_socket.State is WebSocketState.Open or WebSocketState.CloseReceived)
+        if (Volatile.Read(ref _disposed) == 1) return;
+
+        var acquired = false;
+        try
         {
-            await _socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "done", cancellationToken);
+            acquired = await _sendLock.WaitAsync(TimeSpan.FromSeconds(2), cancellationToken);
+            if (!acquired)
+            {
+                _socket.Abort();
+                return;
+            }
+
+            // CloseReceived = الـ AI قفل من ناحيته بعد الـ stop — بنكمّل الـ handshake بس.
+            if (_socket.State is WebSocketState.Open or WebSocketState.CloseReceived)
+            {
+                await _socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "done", cancellationToken);
+            }
+        }
+        catch
+        {
+            _socket.Abort();
+            throw;
+        }
+        finally
+        {
+            if (acquired) _sendLock.Release();
         }
     }
 
     public ValueTask DisposeAsync()
     {
-        _socket.Dispose();
+        if (Interlocked.Exchange(ref _disposed, 1) == 0)
+        {
+            _socket.Dispose();
+            _sendLock.Dispose();
+        }
         return ValueTask.CompletedTask;
     }
 
