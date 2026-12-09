@@ -44,12 +44,15 @@ namespace Bank.Services.Helpers
 
                 while (csv.Read())
                 {
+                    var record = csv.Parser.Record;
+                    var hasValue = record is not null && record.Any(v => !string.IsNullOrWhiteSpace(v));
+
                     if (buffered.Count < MaxBufferedRows)
                     {
-                        var record = csv.Parser.Record?.Select(v => (string?)v).ToList() ?? new List<string?>();
-                        buffered.Add(record);
+                        buffered.Add(record?.Select(v => (string?)v?.Trim()).ToList() ?? new List<string?>());
                     }
-                    rowCount++;
+
+                    if (hasValue) rowCount++;
                 }
 
                 var headerRowIndex = ReferralHeaderRowDetector.Detect(buffered);
@@ -81,16 +84,20 @@ namespace Bank.Services.Helpers
 
                 while (reader.Read())
                 {
-                    if (buffered.Count < MaxBufferedRows)
+                    var hasValue = false;
+                    List<string?>? row = buffered.Count < MaxBufferedRows
+                        ? new List<string?>(reader.FieldCount)
+                        : null;
+
+                    for (var i = 0; i < reader.FieldCount; i++)
                     {
-                        var row = new List<string?>(reader.FieldCount);
-                        for (var i = 0; i < reader.FieldCount; i++)
-                        {
-                            row.Add(reader.GetValue(i)?.ToString()?.Trim());
-                        }
-                        buffered.Add(row);
+                        var text = reader.GetValue(i)?.ToString()?.Trim();
+                        if (!string.IsNullOrWhiteSpace(text)) hasValue = true;
+                        row?.Add(text);
                     }
-                    rowCount++;
+
+                    if (row is not null) buffered.Add(row);
+                    if (hasValue) rowCount++;
                 }
 
                 var headerRowIndex = ReferralHeaderRowDetector.Detect(buffered);
