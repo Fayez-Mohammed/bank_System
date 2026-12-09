@@ -309,6 +309,9 @@ public class ReferralJobService : IReferralJobService
             sheets = ExcelSheetReader.GetSheetsInfo(stream, extension, password);
         }
 
+        if (sheets.Count == 0)
+            return ApiResponse<InspectReferralFileResponseDto>.Fail("الملف مفيهوش أي أوراق عمل ظاهرة للفرز.", null, 400);
+
         var sheetDtos = sheets.Select(s =>
         {
             var plateColumn = _columnDetector.DetectPlateColumn(s.Headers, s.SampleRows);

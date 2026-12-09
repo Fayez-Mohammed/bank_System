@@ -19,6 +19,10 @@ namespace Bank.Services.Helpers
         private const int MaxHeaderScanRows = 30;
         private const int MaxBufferedRows = MaxHeaderScanRows + MaxSampleRows + 1;
 
+        private static bool IsSheetHidden(IExcelDataReader reader) =>
+            string.Equals(reader.VisibleState, "hidden", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(reader.VisibleState, "veryhidden", StringComparison.OrdinalIgnoreCase);
+
         /// <summary>بيرجّع أسامي الـ Sheets وعدد صفوفها، ويكتشف صف الهيدر الحقيقي (مش بالضرورة أول صف)
         /// مع عينة صغيرة من صفوف الداتا اللي بعده (لاقتراح عمود اللوحة/الأعمدة الافتراضية).</summary>
         public static List<ExcelSheetInfo> GetSheetsInfo(Stream stream, string extension, string? password)
@@ -66,6 +70,12 @@ namespace Bank.Services.Helpers
 
             do
             {
+                if (IsSheetHidden(reader))
+                {
+                    sheetIndex++;
+                    continue;
+                }
+
                 var buffered = new List<List<string?>>();
                 var rowCount = 0;
 
@@ -133,7 +143,7 @@ namespace Bank.Services.Helpers
 
             do
             {
-                var include = allSheets || (selectedSet?.Contains(sheetIndex) ?? false);
+                var include = !IsSheetHidden(reader) && (allSheets || (selectedSet?.Contains(sheetIndex) ?? false));
                 if (!include)
                 {
                     sheetIndex++;
