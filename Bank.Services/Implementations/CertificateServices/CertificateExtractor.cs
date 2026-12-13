@@ -206,6 +206,26 @@ public sealed class CertificateExtractor : ICertificateExtractor, IDisposable
         if (vinWord == null)
             (vinWord, vin) = FindVin(toks, vinRegex);
 
+        // بعض شهادات توثيق بتحط رقم هيكل قصير/أرقام فقط (مثلاً 961584311273)
+        // مش VIN قياسي 17 حرف. طالما القيمة على نفس صف عنوان "رقم الهيكل"
+        // ومكوّنة من أرقام/حروف، نستخدمها كمرساة لجدول الأصل.
+        if (vinWord == null && vinLabel != null)
+        {
+            var labeled = toks
+                .Where(o => SameRow(o.Word, vinLabel.Word, 6) &&
+                            o.Word.BoundingBox.Right <= vinLabel.Word.BoundingBox.Left + 2 &&
+                            Regex.IsMatch(Clean(o.Text), @"^[A-Z0-9]{5,20}$", RegexOptions.IgnoreCase) &&
+                            o.Text.Any(char.IsDigit))
+                .OrderByDescending(o => o.Word.BoundingBox.Left)
+                .FirstOrDefault();
+
+            if (labeled != null)
+            {
+                vinWord = labeled.Word;
+                vin = Clean(labeled.Text).ToUpperInvariant();
+            }
+        }
+
         if (vinWord == null || vin == null)
             throw new InvalidDataException("شهادة توثيق بدون رقم هيكل (VIN): تعذّر تحديد جدول بيانات الأصل.");
 
@@ -1780,7 +1800,6 @@ public sealed class CertificateExtractor : ICertificateExtractor, IDisposable
 }
 
 
-
 //using System.Collections.Concurrent;
 //using System.Diagnostics;
 //using System.Text;
@@ -1967,7 +1986,7 @@ public sealed class CertificateExtractor : ICertificateExtractor, IDisposable
 //        // ---------- 2) الـ VIN ----------
 //        // مهم: رقم العقد (17 رقم بس) بيطابق شكل الـ VIN. فبنشترط حرف إنجليزي واحد على الأقل،
 //        // وبنفضّل الكلمة اللي على نفس صف عنوان "رقم الهيكل".
-//        var vinRegex = new Regex(@"(?<![A-Z0-9])[A-HJ-NPR-Z0-9]{17}(?![A-Z0-9])", RegexOptions.IgnoreCase);
+//        var vinRegex = new Regex(@"(?<![A-Z0-9])[A-Z0-9]{17}(?![A-Z0-9])", RegexOptions.IgnoreCase);
 
 //        static (Word? Word, string? Vin) FindVin(IEnumerable<TawToken> candidates, Regex rx)
 //        {
@@ -2592,7 +2611,7 @@ public sealed class CertificateExtractor : ICertificateExtractor, IDisposable
 
 //        var vinWord = words.FirstOrDefault(w =>
 //        {
-//            var m = Regex.Match(w.Text, @"(?<![A-Z0-9])[A-HJ-NPR-Z0-9]{17}(?![A-Z0-9])", RegexOptions.IgnoreCase);
+//            var m = Regex.Match(w.Text, @"(?<![A-Z0-9])[A-Z0-9]{17}(?![A-Z0-9])", RegexOptions.IgnoreCase);
 //            return m.Success && m.Value.Any(char.IsLetter) && m.Value.Any(char.IsDigit);
 //        });
 
@@ -2600,7 +2619,7 @@ public sealed class CertificateExtractor : ICertificateExtractor, IDisposable
 //        // بنقبل 6–20 حرف/رقم في نطاق قسم بيانات الأصل المؤجر.
 //        vinWord ??= words
 //            .Where(w => w.BoundingBox.Bottom > H * 0.30 && w.BoundingBox.Bottom < H * 0.60 &&
-//                        Regex.IsMatch(w.Text, @"^[A-HJ-NPR-Z0-9]{6,20}$", RegexOptions.IgnoreCase) &&
+//                        Regex.IsMatch(w.Text, @"^[A-Z0-9]{6,20}$", RegexOptions.IgnoreCase) &&
 //                        w.Text.Any(char.IsDigit))
 //            .OrderBy(w => w.BoundingBox.Bottom)
 //            .FirstOrDefault();
@@ -2608,7 +2627,7 @@ public sealed class CertificateExtractor : ICertificateExtractor, IDisposable
 //        if (vinWord == null)
 //            return new CertLayout(W, H, certNo, null, null, 0, cells);
 
-//        var vinMatch = Regex.Match(vinWord.Text, @"[A-HJ-NPR-Z0-9]{17}", RegexOptions.IgnoreCase);
+//        var vinMatch = Regex.Match(vinWord.Text, @"[A-Z0-9]{17}", RegexOptions.IgnoreCase);
 //        var vin = (vinMatch.Success ? vinMatch.Value : vinWord.Text).ToUpperInvariant();
 //        double vinBase = vinWord.Letters.Average(l => l.StartBaseLine.Y);
 
@@ -2681,7 +2700,7 @@ public sealed class CertificateExtractor : ICertificateExtractor, IDisposable
 //                        englishPlateLetters = string.Concat(engTokens);
 
 //                    // أرقام اللوحة ممكن تكون كلمة واحدة (مثلاً "8060")
-//                    // أو ملزوقة بحروف (مثلاً "R4979").
+//                    // أو ملزوقة بحروف (مثلاً "R4979")، أو كل رقم Letter منفصل.
 //                    if (string.IsNullOrEmpty(plateDigits))
 //                    {
 //                        var digitWord = hl.FirstOrDefault(l =>
@@ -2695,6 +2714,16 @@ public sealed class CertificateExtractor : ICertificateExtractor, IDisposable
 //                                l.Value.Any(char.IsAsciiLetter));
 //                            if (mixed != null)
 //                                plateDigits = new string(mixed.Value.Where(char.IsAsciiDigit).ToArray());
+//                            else
+//                            {
+//                                var digitChars = string.Concat(
+//                                    hl.OrderBy(X0)
+//                                      .SelectMany(l => l.Value)
+//                                      .Where(char.IsAsciiDigit));
+
+//                                if (digitChars.Length >= 3)
+//                                    plateDigits = digitChars;
+//                            }
 //                        }
 //                    }
 
