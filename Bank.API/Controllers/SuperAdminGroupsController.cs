@@ -101,6 +101,31 @@ public class SuperAdminGroupsController : ControllerBase
         return StatusCode(result.StatusCode, result);
     }
 
+    /// <summary>
+    /// Transfers group admin role to an existing member of the same group and moves group file ownership.
+    /// </summary>
+    [HttpPut("{id:guid}/transfer-admin")]
+    [ProducesResponseType(typeof(ApiResponse<ChangeGroupAdminResultDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> ChangeGroupAdminFromMember(
+        Guid id, [FromBody] ChangeGroupAdminFromMemberDto dto, CancellationToken cancellationToken)
+    {
+        var result = await _superAdminService.ChangeGroupAdminFromMemberAsync(id, dto, cancellationToken);
+        return StatusCode(result.StatusCode, result);
+    }
+
+    /// <summary>Gets all data files and check files belonging to a group.</summary>
+    [HttpGet("{id:guid}/files")]
+    [ProducesResponseType(typeof(ApiResponse<SuperAdminScopeFilesDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> GetGroupFiles(Guid id, CancellationToken cancellationToken)
+    {
+        var result = await _superAdminService.GetGroupFilesAsync(id, cancellationToken);
+        return StatusCode(result.StatusCode, result);
+    }
+
     /// <summary>Sets the max total data-file rows for a group (null = unlimited).</summary>
     [HttpPut("{id:guid}/data-row-limit")]
     [ProducesResponseType(typeof(ApiResponse<long?>), StatusCodes.Status200OK)]

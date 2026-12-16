@@ -147,6 +147,28 @@ public class SuperAdminUsersController : ControllerBase
         return StatusCode(result.StatusCode, result);
     }
 
+    /// <summary>Promotes a solo user (not in any group) to the Admin role.</summary>
+    [HttpPost("{id:guid}/promote-to-admin")]
+    [ProducesResponseType(typeof(ApiResponse<AdminResponseDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> PromoteSoloUserToAdmin(Guid id, CancellationToken cancellationToken)
+    {
+        var result = await _superAdminService.PromoteSoloUserToAdminAsync(id, cancellationToken);
+        return StatusCode(result.StatusCode, result);
+    }
+
+    /// <summary>Gets all data files and check files belonging to a solo user (not in a group).</summary>
+    [HttpGet("{id:guid}/files")]
+    [ProducesResponseType(typeof(ApiResponse<SuperAdminScopeFilesDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> GetSoloUserFiles(Guid id, CancellationToken cancellationToken)
+    {
+        var result = await _superAdminService.GetSoloUserFilesAsync(id, cancellationToken);
+        return StatusCode(result.StatusCode, result);
+    }
+
     /// <summary>Sets the max total data-file rows for a user who is not in a group (null = unlimited).</summary>
     [HttpPut("{id:guid}/data-row-limit")]
     [ProducesResponseType(typeof(ApiResponse<long?>), StatusCodes.Status200OK)]

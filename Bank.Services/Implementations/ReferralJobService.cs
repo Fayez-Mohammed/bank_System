@@ -531,17 +531,6 @@ public class ReferralJobService : IReferralJobService
         }
 
         await importer.CompleteAsync(cancellationToken);
-        try
-        {
-            await using var analyze = connection.CreateCommand();
-            analyze.CommandText = "ANALYZE referral_plates;";
-            analyze.CommandTimeout = 300;
-            await analyze.ExecuteNonQueryAsync(cancellationToken);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "ANALYZE referral_plates failed");
-        }
     }
 
     public async Task<ApiResponse<ReferralJobStatusDto>> GetStatusAsync(

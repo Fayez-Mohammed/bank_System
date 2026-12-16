@@ -1,10 +1,12 @@
 ﻿using Bank.Services.Interfaces;
 using Bank.Shared.DTOs;
+using Bank.Shared.DTOs.AdminDTOs;
 using Bank.Shared.DTOs.SubscriptionDTOs;
 using Bank.Shared.DTOs.SuperAdminDTOs;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
 using System.Security.Claims;
 
 namespace Bank.API.Controllers;
@@ -118,5 +120,20 @@ public class SuperAdminAdminsController : ControllerBase
         return StatusCode(result.StatusCode, result);
     }
 
-   
+    /// <summary>
+    /// Demotes an admin who does not administer any group back to a solo User role.
+    /// </summary>
+    [HttpPost("{id:guid}/demote-to-user")]
+    [ProducesResponseType(typeof(ApiResponse<UserResponseDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> DemoteAdminToUser(
+        Guid id,
+        [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] UpdateUserPermissionDto? permissions = null,
+        CancellationToken cancellationToken = default)
+    {
+        var result = await _superAdminService.DemoteAdminToUserAsync(id, permissions, cancellationToken);
+        return StatusCode(result.StatusCode, result);
+    }
 }

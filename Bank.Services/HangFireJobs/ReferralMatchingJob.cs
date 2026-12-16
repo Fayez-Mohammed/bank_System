@@ -10,9 +10,11 @@ using NpgsqlTypes;
 namespace Bank.Services.HangFireJobs;
 
 
-[Queue("bulk-import")]
+[Queue(QueueName)]
 public class ReferralMatchingJob
 {
+    public const string QueueName = "referral-matching";
+
     private readonly AppDbContext _dbContext;
     private readonly ILogger<ReferralMatchingJob> _logger;
     private readonly IConfiguration _configuration;

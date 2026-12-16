@@ -58,9 +58,12 @@ public class CheckFileService : ICheckFileService
         var userScope = await ResolveUserScopeAsync(currentUserId, cancellationToken);
         if (userScope is null) throw new UnauthorizedAccessException("المستخدم غير موجود.");
 
-        var checkFile = await _dbContext.CheckFiles
-            .AsNoTracking()
-            .Where(ScopeFilter(userScope.GroupId, currentUserId, checkFileId))
+        var checkFileQuery = _dbContext.CheckFiles.AsNoTracking();
+        checkFileQuery = userScope.Role == UserRole.SuperAdmin
+            ? checkFileQuery.Where(f => f.Id == checkFileId)
+            : checkFileQuery.Where(ScopeFilter(userScope.GroupId, currentUserId, checkFileId));
+
+        var checkFile = await checkFileQuery
             .Select(f => new { f.FileName })
             .FirstOrDefaultAsync(cancellationToken);
 

@@ -6,6 +6,8 @@ using Bank.Services.HangFireJobs;
 using Bank.Services.Interfaces;
 using Bank.Shared.DTOs;
 using Bank.Shared.DTOs.AdminDTOs;
+using Bank.Shared.DTOs.CheckFileDTos;
+using Bank.Shared.DTOs.DataFileDTOs;
 using Bank.Shared.DTOs.SubscriptionDTOs;
 using Bank.Shared.DTOs.SuperAdminDTOs;
 using Bank.Shared.Enums;
@@ -538,8 +540,30 @@ namespace Bank.Services.Implementations
                 CreatedAt = DateTime.UtcNow
             };
 
-            await _unitOfWork.Repository<Bank.DAL.Models.SystemModels.Group>().AddAsync(group);
-            await _unitOfWork.CompleteAsync();
+            await using (var tx = await _context.Database.BeginTransactionAsync(ct))
+            {
+                await _unitOfWork.Repository<Bank.DAL.Models.SystemModels.Group>().AddAsync(group);
+                await _unitOfWork.CompleteAsync();
+
+                // لو الأدمن ده كان يوزر مستقل وعنده ملفات شخصية قبل الترقية، ننقلها للجروب الجديد عشان تظهر فيه
+                await _context.DataFiles
+                    .Where(f => f.OwnerId == dto.AdminId && f.GroupId == null)
+                    .ExecuteUpdateAsync(s => s.SetProperty(f => f.GroupId, group.Id), ct);
+
+                await _context.CheckFiles
+                    .Where(f => f.UploadedBy == dto.AdminId && f.GroupId == null)
+                    .ExecuteUpdateAsync(s => s.SetProperty(f => f.GroupId, group.Id), ct);
+
+                await _context.Set<MapResult>()
+                    .Where(m => m.UserId == dto.AdminId && m.GroupId == null)
+                    .ExecuteUpdateAsync(s => s.SetProperty(m => m.GroupId, group.Id), ct);
+
+                await _context.Set<MapUploadedFile>()
+                    .Where(m => m.UploadedBy == dto.AdminId && m.GroupId == null)
+                    .ExecuteUpdateAsync(s => s.SetProperty(m => m.GroupId, group.Id), ct);
+
+                await tx.CommitAsync(ct);
+            }
 
             _logger.LogInformation("Group {GroupId} ({GroupName}) created with Admin {AdminId}", group.Id, group.Name, group.AdminId);
 
@@ -673,6 +697,15 @@ namespace Bank.Services.Implementations
                 return ApiResponse<GroupResponseDto>.Fail("The selected user is not a valid Admin.", null, 400);
             }
 
+            var alreadyAdministersOther = await _context.Groups.AsNoTracking()
+                .AnyAsync(g => g.AdminId == dto.AdminId && g.Id != groupId, ct);
+
+            if (alreadyAdministersOther)
+            {
+                _logger.LogWarning("AssignAdminToGroup rejected: Admin {AdminId} already administers another group", dto.AdminId);
+                return ApiResponse<GroupResponseDto>.Fail("الأدمن ده بيدير جروب تاني بالفعل.", null, 409);
+            }
+
             var previousAdminId = group.AdminId;
             group.AdminId = dto.AdminId;
            await _unitOfWork.Repository<Bank.DAL.Models.SystemModels.Group>().UpdateAsync(group);
@@ -681,6 +714,148 @@ namespace Bank.Services.Implementations
             _logger.LogInformation("Group {GroupId} admin changed from {OldAdminId} to {NewAdminId}", groupId, previousAdminId, dto.AdminId);
 
             return await GetGroupByIdAsync(groupId, ct);
+        }
+
+        public async Task<ApiResponse<ChangeGroupAdminResultDto>> ChangeGroupAdminFromMemberAsync(
+            Guid groupId, ChangeGroupAdminFromMemberDto dto, CancellationToken ct = default)
+        {
+            var group = await _context.Groups.FirstOrDefaultAsync(g => g.Id == groupId, ct);
+            if (group is null)
+                return ApiResponse<ChangeGroupAdminResultDto>.Fail("الجروب غير موجود.", null, 404);
+
+            if (group.AdminId == dto.NewAdminUserId)
+                return ApiResponse<ChangeGroupAdminResultDto>.Fail("المستخدم ده هو أدمن الجروب بالفعل.", null, 400);
+
+            var newAdmin = await _context.Users
+                .FirstOrDefaultAsync(u => u.Id == dto.NewAdminUserId, ct);
+
+            if (newAdmin is null || !newAdmin.IsActive)
+                return ApiResponse<ChangeGroupAdminResultDto>.Fail("المستخدم غير موجود أو غير نشط.", null, 404);
+
+            if (newAdmin.Role != UserRole.User || newAdmin.GroupId != groupId)
+                return ApiResponse<ChangeGroupAdminResultDto>.Fail(
+                    "لازم المستخدم المختار يكون عضو عادي في نفس الجروب.", null, 400);
+
+            var administersAnotherGroup = await _context.Groups.AsNoTracking()
+                .AnyAsync(g => g.AdminId == dto.NewAdminUserId && g.Id != groupId, ct);
+
+            if (administersAnotherGroup)
+                return ApiResponse<ChangeGroupAdminResultDto>.Fail("المستخدم ده بيدير جروب تاني بالفعل.", null, 409);
+
+            ApplicationUser? oldAdmin = group.AdminId.HasValue
+                ? await _context.Users.FirstOrDefaultAsync(u => u.Id == group.AdminId.Value, ct)
+                : null;
+
+            var transferredData = 0;
+            var transferredChecks = 0;
+
+            await using (var tx = await _context.Database.BeginTransactionAsync(ct))
+            {
+                // 1) تعيين الأدمن الجديد على الجروب وترقيته (GroupId = null لأن الربط عبر Groups.AdminId)
+                group.AdminId = newAdmin.Id;
+                newAdmin.Role = UserRole.Admin;
+                newAdmin.GroupId = null;
+                await SyncIdentityRoleAsync(newAdmin.Id, UserRole.Admin, ct);
+
+                // الأدمن الجديد مش محتاج أذونات اليوزر العادي
+                await _context.UserDataFilePermissions
+                    .Where(p => p.UserId == newAdmin.Id)
+                    .ExecuteDeleteAsync(ct);
+
+                await _context.UserPermissions
+                    .Where(p => p.UserId == newAdmin.Id)
+                    .ExecuteDeleteAsync(ct);
+
+                // 2) إرجاع الأدمن القديم كـ User عادي جوه نفس الجروب + نقل ملفات الجروب منه للجديد
+                if (oldAdmin is not null)
+                {
+                    oldAdmin.Role = UserRole.User;
+                    oldAdmin.GroupId = groupId;
+                    await SyncIdentityRoleAsync(oldAdmin.Id, UserRole.User, ct);
+
+                    // ضمان وجود صف UserPermission للأدمن القديم (لأنه كأدمن ما كانش له صف)
+                    var existingPerm = await _context.UserPermissions
+                        .FirstOrDefaultAsync(p => p.UserId == oldAdmin.Id, ct);
+
+                    if (existingPerm is null)
+                    {
+                        _context.UserPermissions.Add(new UserPermission
+                        {
+                            UserId = oldAdmin.Id,
+                            CanManageCheckFiles = dto.OldAdminPermissions?.CanManageCheckFiles ?? false,
+                            CanUploadDataFiles = dto.OldAdminPermissions?.CanUploadDataFiles ?? false,
+                            CanSort = dto.OldAdminPermissions?.CanSort ?? false
+                        });
+                    }
+                    else if (dto.OldAdminPermissions is not null)
+                    {
+                        existingPerm.CanManageCheckFiles = dto.OldAdminPermissions.CanManageCheckFiles;
+                        existingPerm.CanUploadDataFiles = dto.OldAdminPermissions.CanUploadDataFiles;
+                        existingPerm.CanSort = dto.OldAdminPermissions.CanSort;
+                    }
+
+                    // نقل ملفات الداتا الخاصة بالجروب من الأدمن القديم للأدمن الجديد
+                    transferredData = await _context.DataFiles
+                        .Where(f => f.GroupId == groupId && f.OwnerId == oldAdmin.Id)
+                        .ExecuteUpdateAsync(s => s.SetProperty(f => f.OwnerId, newAdmin.Id), ct);
+
+                    // نقل ملفات التشييك الخاصة بالجروب من الأدمن القديم للأدمن الجديد
+                    transferredChecks = await _context.CheckFiles
+                        .Where(f => f.GroupId == groupId && f.UploadedBy == oldAdmin.Id)
+                        .ExecuteUpdateAsync(s => s.SetProperty(f => f.UploadedBy, newAdmin.Id), ct);
+
+                    // نقل ملكية الخرائط الخاصة بالجروب
+                    await _context.Set<MapResult>()
+                        .Where(m => m.GroupId == groupId && m.UserId == oldAdmin.Id)
+                        .ExecuteUpdateAsync(s => s.SetProperty(m => m.UserId, newAdmin.Id), ct);
+
+                    await _context.Set<MapUploadedFile>()
+                        .Where(m => m.GroupId == groupId && m.UploadedBy == oldAdmin.Id)
+                        .ExecuteUpdateAsync(s => s.SetProperty(m => m.UploadedBy, newAdmin.Id), ct);
+
+                    // تحديث GrantedByAdminId على أذونات ملفات الجروب (عشان الـ FK عليها Restrict وما تمنعش حذف الأدمن القديم مستقبلاً)
+                    var groupDataFileIds = _context.DataFiles
+                        .Where(f => f.GroupId == groupId)
+                        .Select(f => f.Id);
+
+                    await _context.UserDataFilePermissions
+                        .Where(p => p.GrantedByAdminId == oldAdmin.Id && groupDataFileIds.Contains(p.DataFileId))
+                        .ExecuteUpdateAsync(s => s.SetProperty(p => p.GrantedByAdminId, newAdmin.Id), ct);
+                }
+
+                await _context.SaveChangesAsync(ct);
+
+                // 3) إلغاء refresh tokens للاتنين عشان يجددوا الدخول بالـ Role الجديد
+                var affectedUserIds = oldAdmin is not null
+                    ? new[] { newAdmin.Id, oldAdmin.Id }
+                    : new[] { newAdmin.Id };
+
+                await _context.RefreshTokens
+                    .Where(t => affectedUserIds.Contains(t.UserId) && !t.IsRevoked)
+                    .ExecuteUpdateAsync(s => s.SetProperty(t => t.IsRevoked, true), ct);
+
+                await tx.CommitAsync(ct);
+            }
+
+            _cache.Remove($"user-active:{newAdmin.Id}");
+            if (oldAdmin is not null) _cache.Remove($"user-active:{oldAdmin.Id}");
+
+            _logger.LogInformation(
+                "Group {GroupId} admin swapped from {OldAdminId} to {NewAdminId}; transferred {Data} data file(s) and {Checks} check file(s)",
+                groupId, oldAdmin?.Id, newAdmin.Id, transferredData, transferredChecks);
+
+            var result = new ChangeGroupAdminResultDto(
+                groupId,
+                oldAdmin?.Id,
+                oldAdmin?.FullName,
+                newAdmin.Id,
+                newAdmin.FullName,
+                transferredData,
+                transferredChecks);
+
+            return ApiResponse<ChangeGroupAdminResultDto>.SuccessResponse(
+                result,
+                $"تم تعيين {newAdmin.FullName} أدمن للجروب ونقل {transferredData} ملف داتا و{transferredChecks} ملف تشييك.");
         }
        // users
 
@@ -750,7 +925,14 @@ namespace Bank.Services.Implementations
                 CreatedAt = user.CreatedAt,
                 GroupId = user.GroupId,
                 GroupName = groupName,
-                MaxDataFileRows = user.MaxDataFileRows
+                SubscriptionExpiresAt = user.SubscriptionExpiresAt,
+                MaxDataFileRows = user.MaxDataFileRows,
+                Permissions = new UserPermissionDto
+                {
+                    CanManageCheckFiles = permission.CanManageCheckFiles,
+                    CanUploadDataFiles = permission.CanUploadDataFiles,
+                    CanSort = permission.CanSort
+                }
             });
         }
 
@@ -830,7 +1012,17 @@ namespace Bank.Services.Implementations
                     CreatedAt = u.CreatedAt,
                     GroupId = u.GroupId,
                     GroupName = u.Group != null ? u.Group.Name : null,
-                    MaxDataFileRows = u.MaxDataFileRows
+                    SubscriptionExpiresAt = u.SubscriptionExpiresAt,
+                    MaxDataFileRows = u.MaxDataFileRows,
+                    Permissions = _context.UserPermissions
+                        .Where(p => p.UserId == u.Id)
+                        .Select(p => new UserPermissionDto
+                        {
+                            CanManageCheckFiles = p.CanManageCheckFiles,
+                            CanUploadDataFiles = p.CanUploadDataFiles,
+                            CanSort = p.CanSort
+                        })
+                        .FirstOrDefault() ?? new UserPermissionDto()
                 })
                 .FirstOrDefaultAsync(ct);
 
@@ -1078,6 +1270,212 @@ namespace Bank.Services.Implementations
                 userId, previousGroupId, transferredData, transferredChecks, adminId);
 
             return await GetUserByIdAsync(userId, ct);
+        }
+
+        public async Task<ApiResponse<AdminResponseDto>> PromoteSoloUserToAdminAsync(
+            Guid userId, CancellationToken ct = default)
+        {
+            var user = await _context.Users.FirstOrDefaultAsync(u => u.Id == userId, ct);
+            if (user is null)
+                return ApiResponse<AdminResponseDto>.Fail("المستخدم غير موجود.", null, 404);
+
+            if (user.Role != UserRole.User)
+                return ApiResponse<AdminResponseDto>.Fail("المستخدم ده مش يوزر عادي أصلاً.", null, 400);
+
+            if (user.GroupId.HasValue)
+                return ApiResponse<AdminResponseDto>.Fail(
+                    "المستخدم ده عضو في جروب حالياً. شيله من الجروب الأول أو عيّنه أدمن لنفس الجروب.", null, 400);
+
+            await using (var tx = await _context.Database.BeginTransactionAsync(ct))
+            {
+                user.Role = UserRole.Admin;
+                await SyncIdentityRoleAsync(userId, UserRole.Admin, ct);
+                await _context.SaveChangesAsync(ct);
+
+                // الأدمن مش بيستخدم جداول صلاحيات اليوزر العادي
+                await _context.UserDataFilePermissions
+                    .Where(p => p.UserId == userId)
+                    .ExecuteDeleteAsync(ct);
+
+                await _context.UserPermissions
+                    .Where(p => p.UserId == userId)
+                    .ExecuteDeleteAsync(ct);
+
+                // إلغاء الـ refresh tokens عشان ياخد JWT جديد فيه Role = Admin
+                await _context.RefreshTokens
+                    .Where(t => t.UserId == userId && !t.IsRevoked)
+                    .ExecuteUpdateAsync(s => s.SetProperty(t => t.IsRevoked, true), ct);
+
+                await tx.CommitAsync(ct);
+            }
+
+            _cache.Remove($"user-active:{userId}");
+            _logger.LogInformation("Solo User {UserId} promoted to Admin by SuperAdmin", userId);
+
+            return await GetAdminByIdAsync(userId, ct);
+        }
+
+        public async Task<ApiResponse<UserResponseDto>> DemoteAdminToUserAsync(
+            Guid adminId, UpdateUserPermissionDto? permissions = null, CancellationToken ct = default)
+        {
+            var user = await _context.Users.FirstOrDefaultAsync(u => u.Id == adminId, ct);
+            if (user is null)
+                return ApiResponse<UserResponseDto>.Fail("المستخدم غير موجود.", null, 404);
+
+            if (user.Role != UserRole.Admin)
+                return ApiResponse<UserResponseDto>.Fail("المستخدم ده مش أدمن أصلاً.", null, 400);
+
+            // نفحص أي جروب مربوط بيه (نشط أو غير نشط) عشان ما نسيبش جروب بيديره يوزر عادي
+            var administersGroup = await _context.Groups.AsNoTracking()
+                .AnyAsync(g => g.AdminId == adminId, ct);
+
+            if (administersGroup)
+                return ApiResponse<UserResponseDto>.Fail(
+                    "الأدمن ده بيدير جروب حالياً. غيّر أدمن الجروب أو احذف الجروب الأول.", null, 409);
+
+            await using (var tx = await _context.Database.BeginTransactionAsync(ct))
+            {
+                user.Role = UserRole.User;
+                user.GroupId = null;
+                await SyncIdentityRoleAsync(adminId, UserRole.User, ct);
+
+                // الأدمن ما كانش له صف في user_permissions، فنضمن وجود صف له بعد ما يرجع User
+                var existingPerm = await _context.UserPermissions
+                    .FirstOrDefaultAsync(p => p.UserId == adminId, ct);
+
+                if (existingPerm is null)
+                {
+                    _context.UserPermissions.Add(new UserPermission
+                    {
+                        UserId = adminId,
+                        CanManageCheckFiles = permissions?.CanManageCheckFiles ?? false,
+                        CanUploadDataFiles = permissions?.CanUploadDataFiles ?? false,
+                        CanSort = permissions?.CanSort ?? false
+                    });
+                }
+                else if (permissions is not null)
+                {
+                    existingPerm.CanManageCheckFiles = permissions.CanManageCheckFiles;
+                    existingPerm.CanUploadDataFiles = permissions.CanUploadDataFiles;
+                    existingPerm.CanSort = permissions.CanSort;
+                }
+
+                await _context.SaveChangesAsync(ct);
+
+                // إلغاء الـ refresh tokens عشان يجدد الدخول وياخد JWT جديد بـ Role = User
+                await _context.RefreshTokens
+                    .Where(t => t.UserId == adminId && !t.IsRevoked)
+                    .ExecuteUpdateAsync(s => s.SetProperty(t => t.IsRevoked, true), ct);
+
+                await tx.CommitAsync(ct);
+            }
+
+            // مسح الكاش عشان OnTokenValidated يرفض التوكن القديم فوراً بـ 401
+            _cache.Remove($"user-active:{adminId}");
+            _logger.LogInformation("Admin {AdminId} demoted to solo User by SuperAdmin", adminId);
+
+            return await GetUserByIdAsync(adminId, ct);
+        }
+
+        public async Task<ApiResponse<SuperAdminScopeFilesDto>> GetGroupFilesAsync(
+            Guid groupId, CancellationToken ct = default)
+        {
+            var group = await _context.Groups.AsNoTracking()
+                .Where(g => g.Id == groupId)
+                .Select(g => new { g.Id, g.Name, g.MaxDataFileRows })
+                .FirstOrDefaultAsync(ct);
+
+            if (group is null)
+                return ApiResponse<SuperAdminScopeFilesDto>.Fail("الجروب غير موجود.", null, 404);
+
+            var result = await BuildScopeFilesAsync(group.Id, null, group.Name, group.MaxDataFileRows, ct);
+            return ApiResponse<SuperAdminScopeFilesDto>.SuccessResponse(result);
+        }
+
+        public async Task<ApiResponse<SuperAdminScopeFilesDto>> GetSoloUserFilesAsync(
+            Guid userId, CancellationToken ct = default)
+        {
+            var user = await _context.Users.AsNoTracking()
+                .Where(u => u.Id == userId && u.Role != UserRole.SuperAdmin)
+                .Select(u => new
+                {
+                    u.Id,
+                    u.FullName,
+                    u.GroupId,
+                    u.MaxDataFileRows,
+                    AdminsGroup = _context.Groups.Any(g => g.AdminId == u.Id && g.IsActive)
+                })
+                .FirstOrDefaultAsync(ct);
+
+            if (user is null)
+                return ApiResponse<SuperAdminScopeFilesDto>.Fail("المستخدم غير موجود.", null, 404);
+
+            // نفس قاعدة SetUserDataRowLimitAsync: اللي تابع لجروب ملفاته على الجروب نفسه
+            if (user.GroupId.HasValue || user.AdminsGroup)
+                return ApiResponse<SuperAdminScopeFilesDto>.Fail(
+                    "المستخدم ده تابع لجروب، اعرض ملفات الجروب نفسه.", null, 400);
+
+            var result = await BuildScopeFilesAsync(null, user.Id, user.FullName, user.MaxDataFileRows, ct);
+            return ApiResponse<SuperAdminScopeFilesDto>.SuccessResponse(result);
+        }
+
+        private async Task<SuperAdminScopeFilesDto> BuildScopeFilesAsync(
+            Guid? groupId, Guid? soloUserId, string displayName, long? maxRows, CancellationToken ct)
+        {
+            var dataQuery = _context.DataFiles.AsNoTracking();
+            dataQuery = groupId.HasValue
+                ? dataQuery.Where(f => f.GroupId == groupId.Value)
+                : dataQuery.Where(f => f.GroupId == null && f.OwnerId == soloUserId!.Value);
+
+            var dataItems = await dataQuery
+                .OrderBy(f => f.SortOrder)
+                .Select(f => new DataFileSummaryDto(
+                    f.Id, f.FileName, f.RowCount, f.IsActiveForFiltering, f.SortOrder,
+                    f.PasswordHash != null, f.Owner.FullName, f.ImportStatus.ToString(), f.CreatedAt))
+                .ToListAsync(ct);
+
+            var totalRows = dataItems.Sum(f => (long)f.RowCount);
+            var remainingRows = maxRows.HasValue ? Math.Max(0, maxRows.Value - totalRows) : (long?)null;
+
+            var header = new DataFilesHeaderDto(
+                dataItems.Count, totalRows, totalRows, displayName, maxRows, remainingRows);
+
+            var checkQuery = _context.CheckFiles.AsNoTracking();
+            checkQuery = groupId.HasValue
+                ? checkQuery.Where(f => f.GroupId == groupId.Value)
+                : checkQuery.Where(f => f.GroupId == null && f.UploadedBy == soloUserId!.Value);
+
+            var checkItems = await checkQuery
+                .OrderByDescending(f => f.CreatedAt)
+                .Select(f => new CheckFileSummaryDto(
+                    f.Id, f.FileName, f.TotalPlates, f.IsActive, f.Uploader.FullName, f.CreatedAt))
+                .ToListAsync(ct);
+
+            return new SuperAdminScopeFilesDto(
+                new DataFilesListResponseDto(header, dataItems),
+                checkItems);
+        }
+
+        private async Task SyncIdentityRoleAsync(Guid userId, UserRole newRole, CancellationToken ct)
+        {
+            var normalizedRoleName = newRole.ToString().ToUpperInvariant();
+            var targetRoleId = await _context.Roles
+                .AsNoTracking()
+                .Where(r => r.NormalizedName == normalizedRoleName)
+                .Select(r => (Guid?)r.Id)
+                .FirstOrDefaultAsync(ct);
+
+            if (!targetRoleId.HasValue) return;
+
+            await _context.UserRoles
+                .Where(ur => ur.UserId == userId)
+                .ExecuteDeleteAsync(ct);
+
+            _context.UserRoles.Add(new IdentityUserRole<Guid>
+            {
+                UserId = userId,
+                RoleId = targetRoleId.Value
+            });
         }
         //public async Task<ApiResponse<UserResponseDto>> RemoveUserFromGroupAsync(Guid userId, CancellationToken ct = default)
         //{

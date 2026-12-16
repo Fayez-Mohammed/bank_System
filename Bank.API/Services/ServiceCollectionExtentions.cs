@@ -103,7 +103,18 @@ namespace Bank.API.Services
                     configuration, "Certificates:ExtractionWorkers", 6, 1, 64);
             });
 
-            // الاستيراد والمطابقة (queue الـ bulk-import): بيشتغلوا واحد ورا التاني
+            // الفرز (مطابقة الإحالات): مستقل عن bulk-import عشان 4 عمليات فرز يشتغلوا بالتوازي
+            // وما يتعطلوش لو فيه استيراد ملف داتا كبير أو حذف يوزر شغال.
+            services.AddHangfireServer(options =>
+            {
+                options.ServerName = "referrals";
+                options.Queues = new[] { ReferralMatchingJob.QueueName };
+                options.WorkerCount = int.TryParse(configuration["Referrals:MatchingWorkers"], out var workers)
+                    ? Math.Clamp(workers, 1, 16)
+                    : 4;
+            });
+
+            // الاستيراد وحذف المستخدمين يفضلوا واحد ورا التاني عشان حماية الـ Quota والـ I/O
             services.AddHangfireServer(options =>
             {
                 options.ServerName = "imports";
@@ -281,21 +292,31 @@ namespace Bank.API.Services
                             return;
                         }
 
+                        var tokenRole = context.Principal?.FindFirst(ClaimTypes.Role)?.Value;
                         var services = context.HttpContext.RequestServices;
                         var cache = services.GetRequiredService<IMemoryCache>();
 
-                        // الـ cache بيوفّر query على كل request (60 ثانية)، والـ toggle بيمسحه فالإيقاف بيسري فورًا
-                        var isActive = await cache.GetOrCreateAsync($"user-active:{userId}", async entry =>
+                        // الـ cache بيوفّر query على كل request (60 ثانية)، والـ toggle/تغيير الدور بيمسحه فبيسري فورًا
+                        var state = await cache.GetOrCreateAsync($"user-active:{userId}", async entry =>
                         {
                             entry.AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(60);
                             var db = services.GetRequiredService<AppDbContext>();
                             return await db.Users.AsNoTracking()
                                 .Where(u => u.Id == userId)
-                                .Select(u => u.IsActive)
+                                .Select(u => new { u.IsActive, u.Role })
                                 .FirstOrDefaultAsync(context.HttpContext.RequestAborted);
                         });
 
-                        if (!isActive) context.Fail("Account disabled.");
+                        if (state is null || !state.IsActive)
+                        {
+                            context.Fail("Account disabled.");
+                            return;
+                        }
+
+                        if (!string.Equals(state.Role.ToString(), tokenRole, StringComparison.OrdinalIgnoreCase))
+                        {
+                            context.Fail("Role changed. Please login again.");
+                        }
                     }
                 };
             });

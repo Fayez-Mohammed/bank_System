@@ -1,4 +1,5 @@
-﻿using System;
+﻿using Bank.Shared.DTOs.AdminDTOs;
+using System;
 using System.Collections.Generic;
 using System.ComponentModel.DataAnnotations;
 using System.Text;
@@ -38,4 +39,16 @@ namespace Bank.Shared.DTOs.SuperAdminDTOs
         public long? MaxDataFileRows { get; set; }
     }
 
+    public record ChangeGroupAdminFromMemberDto(
+        Guid NewAdminUserId,
+        UpdateUserPermissionDto? OldAdminPermissions = null);
+
+    public record ChangeGroupAdminResultDto(
+        Guid GroupId,
+        Guid? OldAdminId,
+        string? OldAdminName,
+        Guid NewAdminId,
+        string NewAdminName,
+        int TransferredDataFilesCount,
+        int TransferredCheckFilesCount);
 }
