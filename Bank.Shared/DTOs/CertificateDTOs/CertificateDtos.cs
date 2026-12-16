@@ -22,6 +22,8 @@ namespace Bank.Shared.DTOs.CertificateDTOs
         public bool? IncludeHistorical { get; set; }
     }
 
+    public record CertificateSuggestionDto(Guid Id, string FileName);
+
     public record CertificateListItemDto(
         Guid Id,
         string FileName,

@@ -34,6 +34,8 @@ public class AppDbContext : IdentityDbContext<ApplicationUser, IdentityRole<Guid
     => Set<RecordingArchivePlate>();
  
     public DbSet<Certificate> Certificates => Set<Certificate>();
+    public DbSet<CertificateBatchNotification> CertificateBatchNotifications => Set<CertificateBatchNotification>();
+    public DbSet<CertificateBatchDelivery> CertificateBatchDeliveries => Set<CertificateBatchDelivery>();
     public DbSet<CertificateDriveNode> CertificateDriveNodes => Set<CertificateDriveNode>();
     public DbSet<CertificateSyncState> CertificateSyncStates => Set<CertificateSyncState>();
     public DbSet<MapResult> MapResults => Set<MapResult>();

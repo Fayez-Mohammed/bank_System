@@ -455,7 +455,7 @@ public class CheckFileService : ICheckFileService
             var rawPlate = GetCell(row, plateCol.Value);
             if (string.IsNullOrWhiteSpace(rawPlate)) continue;
 
-            var normalized = PlateNormalizer.Normalize(rawPlate);
+            var normalized = PlateNormalizer.NormalizeReferralPlate(rawPlate);
             if (string.IsNullOrWhiteSpace(normalized)) continue;
 
             if (!seen.Add(normalized)) { skipped++; continue; }

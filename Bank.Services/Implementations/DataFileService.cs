@@ -169,8 +169,7 @@ public class DataFileService : IDataFileService
             SortOrder = nextSortOrder
         };
 
-        await _unit.Repository<DataFile>().AddAsync(dataFile);
-        await _unit.CompleteAsync();
+        await _dbContext.SaveNewDataFileAsync(dataFile, cancellationToken);
 
         _logger.LogInformation("DataFile {DataFileId} created (groupId={GroupId}) by user {UserId}; queuing import job",
             dataFile.Id, userScope.GroupId, uploaderId);

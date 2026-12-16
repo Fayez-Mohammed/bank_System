@@ -120,12 +120,13 @@ public class RecordingSessionService : IRecordingSessionService
     // الاسم فريد على مستوى اليوزر (مش الجروب): اتنين مختلفين ممكن يستخدموا نفس اسم الشارع.
     // لازم يتطابق مع الـ unique index (user_id, display_name) في الداتابيز.
     private async Task<string> GenerateUniqueDisplayNameAsync(
-        Guid userId, string baseName, CancellationToken cancellationToken)
+        Guid userId, string baseName, CancellationToken cancellationToken, Guid? excludeSessionId = null)
     {
         var existingNames = new HashSet<string>(
             await _dbContext.RecordingSessions
                 .AsNoTracking()
                 .Where(s => s.UserId == userId && s.DisplayName.StartsWith(baseName))
+                .Where(s => !excludeSessionId.HasValue || s.Id != excludeSessionId)
                 .Select(s => s.DisplayName)
                 .ToListAsync(cancellationToken));
 
@@ -249,6 +250,11 @@ public class RecordingSessionService : IRecordingSessionService
 
         if (request.District is not null) session.District = request.District;
         if (request.Street is not null) session.Street = request.Street;
+        if (streetChanged)
+        {
+            session.DisplayName = await GenerateUniqueDisplayNameAsync(
+                currentUserId, session.Street, cancellationToken, excludeSessionId: session.Id);
+        }
 
         await _dbContext.RecordedPlates
             .Where(p => p.SessionId == sessionId)
@@ -379,7 +385,7 @@ public class RecordingSessionService : IRecordingSessionService
         var session = await _dbContext.RecordingSessions
             .AsNoTracking()
             .Where(ScopeFilter(currentUserId, sessionId))
-            .Select(s => new { s.DisplayName, s.RecorderName, s.ExcelSheetName })
+            .Select(s => new { s.RecorderName, s.ExcelSheetName })
             .FirstOrDefaultAsync(cancellationToken);
 
         if (session is null) throw new KeyNotFoundException("التسجيل غير موجود.");
@@ -434,7 +440,7 @@ public class RecordingSessionService : IRecordingSessionService
 
         using var stream = new MemoryStream();
         workbook.SaveAs(stream);
-        return (stream.ToArray(), $"{session.ExcelSheetName}.xlsx");
+        return (stream.ToArray(), ExcelDownloadNames.Custom(session.ExcelSheetName) ?? ExcelDownloadNames.Recording());
     }
 
     public async Task<ApiResponse<AppendToDataFileResultDto>> AppendToDataFileAsync(

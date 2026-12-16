@@ -150,6 +150,30 @@ public class CertificateService : ICertificateService
         });
     }
 
+    public async Task<ApiResponse<List<CertificateSuggestionDto>>> GetSuggestionsAsync(
+        string? searchTerm, CancellationToken ct = default)
+    {
+        var term = searchTerm?.Trim();
+        if (term is null || term.Length < 3)
+            return ApiResponse<List<CertificateSuggestionDto>>.SuccessResponse([]);
+
+        var exact = EscapeLike(term);
+        var prefix = exact + "%";
+        var substring = "%" + prefix;
+
+        var suggestions = await _db.Certificates.AsNoTracking()
+            .Where(c => !c.IsRemovedFromDrive && EF.Functions.ILike(c.FileName, substring, "\\"))
+            .OrderBy(c => EF.Functions.ILike(c.FileName, exact, "\\") ? 0
+                : EF.Functions.ILike(c.FileName, prefix, "\\") ? 1 : 2)
+            .ThenBy(c => c.FileName)
+            .ThenBy(c => c.Id)
+            .Take(5)
+            .Select(c => new CertificateSuggestionDto(c.Id, c.FileName))
+            .ToListAsync(ct);
+
+        return ApiResponse<List<CertificateSuggestionDto>>.SuccessResponse(suggestions);
+    }
+
     public async Task<ApiResponse<CertificateDetailDto>> GetAsync(Guid certificateId, CancellationToken ct = default)
     {
         var dto = await LoadDetailAsync(certificateId, ct);

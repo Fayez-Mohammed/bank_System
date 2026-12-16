@@ -305,6 +305,16 @@ public sealed class CertificateIndexStore
         return Convert.ToInt32(await cmd.ExecuteScalarAsync(ct));
     }
 
+    // Called under the sync lock after the last page. The indexed range also catches
+    // batches left unregistered by an interrupted run, without revisiting old batches.
+    public Task RegisterDiscoveredBatchesAsync(CancellationToken ct) =>
+        _db.Database.ExecuteSqlRawAsync("""
+            INSERT INTO certificate_batch_notifications (batch_no)
+            SELECT DISTINCT batch_no FROM certificates
+            WHERE batch_no > COALESCE((SELECT max(batch_no) FROM certificate_batch_notifications), 0)
+            ON CONFLICT (batch_no) DO NOTHING
+            """, ct);
+
     /// <summary>
     /// Upsert صفحة ملفات. ملف جديد: Pending (BatchNo = batchNo) لو اتعمل في Drive بعد cutoff، وإلا Indexed (BatchNo = 0).
     /// ملف موجود: بيتحدث الاسم/المجلد/التاريخ بس (الحالة والبيانات المستخرجة مابتتلمسش)، ولو كان removed بيرجع.

@@ -61,6 +61,8 @@ public class CertificateConfiguration : BaseEntityConfiguration<Certificate>
         // المفتاح اللي بيمنع التكرار: ملف Drive واحد = صف واحد (كل الـ inserts بـ ON CONFLICT عليه)
         builder.HasIndex(x => x.DriveFileId).IsUnique();
         builder.HasIndex(x => x.BatchNo);
+        builder.HasIndex(x => x.BatchNo, "ix_certificates_unfinished_batch")
+            .HasFilter("status IN ('Pending', 'Processing')");
         builder.HasIndex(x => x.NormalizedPlate);
         builder.HasIndex(x => x.Status);
         builder.HasIndex(x => x.DiscoveredAt);

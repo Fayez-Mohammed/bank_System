@@ -41,6 +41,15 @@ public class CertificatesController : ControllerBase
         return StatusCode(result.StatusCode, result);
     }
 
+    /// <summary>اقتراحات أسماء الشهادات، بحد أقصى 5 نتائج. البحث بأقل من 3 أحرف يرجع قائمة فارغة.</summary>
+    [HttpGet("suggestions")]
+    [ProducesResponseType(typeof(ApiResponse<List<CertificateSuggestionDto>>), 200)]
+    public async Task<IActionResult> GetSuggestions([FromQuery] string? searchTerm, CancellationToken cancellationToken)
+    {
+        var result = await _certificateService.GetSuggestionsAsync(searchTerm, cancellationToken);
+        return StatusCode(result.StatusCode, result);
+    }
+
     [HttpGet("{id:guid}")]
     [ProducesResponseType(typeof(ApiResponse<CertificateDetailDto>), 200)]
     [ProducesResponseType(typeof(ApiResponse<object>), 404)]

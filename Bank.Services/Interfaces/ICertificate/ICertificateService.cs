@@ -10,6 +10,7 @@ public interface ICertificateService
 {
     // ---------- لكل المستخدمين (سواء في مجموعة أو لا) ----------
     Task<ApiResponse<PagedResult<CertificateListItemDto>>> ListAsync(CertificateQueryDto query, CancellationToken ct = default);
+    Task<ApiResponse<List<CertificateSuggestionDto>>> GetSuggestionsAsync(string? searchTerm, CancellationToken ct = default);
     Task<ApiResponse<CertificateDetailDto>> GetAsync(Guid certificateId, CancellationToken ct = default);
     Task<ApiResponse<PagedResult<CertificateBatchDto>>> ListBatchesAsync(PaginationParams pagination, CancellationToken ct = default);
     Task<ApiResponse<CertificateBatchDto?>> GetLatestBatchAsync(CancellationToken ct = default);

@@ -147,8 +147,7 @@ public class ReferralJobService : IReferralJobService
         using var stream = new MemoryStream();
         workbook.SaveAs(stream);
 
-        var fileName = $"نتيجة-مجمّعة-{jobs.Count}-عمليات-{DateTime.UtcNow:yyyy-MM-dd}.xlsx";
-        return (stream.ToArray(), fileName);
+        return (stream.ToArray(), ExcelDownloadNames.Referral());
     }
 
     private async Task<ReferralResultsResponseDto> BuildCombinedResultsAsync(
@@ -871,7 +870,7 @@ public class ReferralJobService : IReferralJobService
 
         using var stream = new MemoryStream();
         workbook.SaveAs(stream);
-        return (stream.ToArray(), $"نتائج-مفرزة-{referralJobId}.xlsx");
+        return (stream.ToArray(), ExcelDownloadNames.Referral());
     }
 
     public async Task<(byte[] FileBytes, string FileName)> ExportUnmatchedAsync(
@@ -887,7 +886,7 @@ public class ReferralJobService : IReferralJobService
 
         using var stream = new MemoryStream();
         workbook.SaveAs(stream);
-        return (stream.ToArray(), $"غير-مفرزة-{referralJobId}.xlsx");
+        return (stream.ToArray(), ExcelDownloadNames.Referral());
     }
 
     public async Task<(byte[] FileBytes, string FileName)> ExportResultsAsync(
@@ -906,7 +905,7 @@ public class ReferralJobService : IReferralJobService
         using var stream = new MemoryStream();
         workbook.SaveAs(stream);
 
-        return (stream.ToArray(), $"نتائج-الإحالة-{referralJobId}.xlsx");
+        return (stream.ToArray(), ExcelDownloadNames.Referral());
     }
 
     // ---------- Helpers ----------

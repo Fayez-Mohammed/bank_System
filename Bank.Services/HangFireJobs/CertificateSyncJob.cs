@@ -153,6 +153,16 @@ public class CertificateSyncJob
             run.State.ConsecutiveFailures = 0;
             await SaveAsync(run, CancellationToken.None);
 
+            // Workers can drain a page while discovery is still adding files to the same batch.
+            if (!run.Stats.BudgetExhausted)
+            {
+                try { await _store.RegisterDiscoveredBatchesAsync(CancellationToken.None); }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "Batch notification registration will resume on the next successful sync");
+                }
+            }
+
             _drive.ReportSync(run.Stats.NewPending, null);
             _logger.LogInformation(
                 "Certificate sync finished: baseline={Phase} newPending={NewPending} newIndexed={NewIndexed} updated={Updated} " +

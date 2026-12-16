@@ -723,7 +723,6 @@ public class LiveCheckSessionService : ILiveCheckSessionService
             throw new ArgumentException("قائمة الجلسات فارغة.", nameof(sessionIds));
         }
 
-        // 💡 جلب اسم الـ ExcelSheetName لأحدث سيشن تم إنشاؤها من القائمة المحددة
         var lastExcelSheetName = await _dbContext.CheckSessions
             .AsNoTracking()
             .Where(s => sessionIds.Contains(s.Id) && s.UserId == userId)
@@ -789,28 +788,18 @@ public class LiveCheckSessionService : ILiveCheckSessionService
 
         sheet.Columns().AdjustToContents();
 
-        // 💡 الفحص: لو أحدث سيشن فيها ExcelSheetName مش فاضي نستخدمه، غير كده نستخدم الـ Default
-        var fileName = !string.IsNullOrWhiteSpace(lastExcelSheetName)
-            ? lastExcelSheetName.Trim()
-            : $"التشييك-{DateTime.UtcNow.ToSaudiLocalTime():yyyy-MM-dd}";
-
-        if (!fileName.EndsWith(".xlsx", StringComparison.OrdinalIgnoreCase))
-        {
-            fileName += ".xlsx";
-        }
-
         using var stream = new MemoryStream();
         workbook.SaveAs(stream);
-        return (stream.ToArray(), fileName);
+        return (stream.ToArray(), ExcelDownloadNames.Custom(lastExcelSheetName) ?? ExcelDownloadNames.Check());
     }
     public async Task<(byte[] FileBytes, string FileName)> ExportAsync(
         Guid sessionId, Guid userId, CancellationToken cancellationToken = default)
     {
         var session = await _dbContext.CheckSessions
-      .AsNoTracking()
-      .Where(ScopeFilter(userId, sessionId))
-      .Select(s => s.ExcelSheetName)
-      .FirstOrDefaultAsync(cancellationToken);
+            .AsNoTracking()
+            .Where(ScopeFilter(userId, sessionId))
+            .Select(s => new { s.ExcelSheetName })
+            .FirstOrDefaultAsync(cancellationToken);
 
         if (session is null) throw new KeyNotFoundException("التشييك غير موجود.");
 
@@ -872,7 +861,7 @@ public class LiveCheckSessionService : ILiveCheckSessionService
 
         using var stream = new MemoryStream();
         workbook.SaveAs(stream);
-        return (stream.ToArray(), $"{session ?? $"التشييك-{DateTime.UtcNow.ToSaudiLocalTime():yyyy-MM-dd}"}.xlsx");
+        return (stream.ToArray(), ExcelDownloadNames.Custom(session.ExcelSheetName) ?? ExcelDownloadNames.Check());
     }
 
     public async Task<ApiResponse<bool>> DeleteAsync(Guid sessionId, Guid userId, CancellationToken cancellationToken = default)
@@ -1012,25 +1001,16 @@ public class LiveCheckSessionService : ILiveCheckSessionService
         sheet.Columns().AdjustToContents();
 
         var lastExcelSheetName = await _dbContext.CheckSessions
-                .AsNoTracking()
-                .Where(s => s.UserId == userId)
-                .OrderByDescending(s => s.StartedAt)
-                .Select(s => s.ExcelSheetName)
-                .FirstOrDefaultAsync(cancellationToken);
-
-        var baseFileName = !string.IsNullOrWhiteSpace(lastExcelSheetName)
-            ? lastExcelSheetName.Trim() 
-            : $"كل-التشييك-{DateTime.UtcNow.ToSaudiLocalTime():yyyy-MM-dd}";
-
-        if (!baseFileName.EndsWith(".xlsx", StringComparison.OrdinalIgnoreCase))
-        {
-            baseFileName += ".xlsx";
-        }
+            .AsNoTracking()
+            .Where(s => s.UserId == userId)
+            .OrderByDescending(s => s.StartedAt)
+            .Select(s => s.ExcelSheetName)
+            .FirstOrDefaultAsync(cancellationToken);
 
         using var stream = new MemoryStream();
         workbook.SaveAs(stream);
 
-        return (stream.ToArray(), baseFileName);
+        return (stream.ToArray(), ExcelDownloadNames.Custom(lastExcelSheetName) ?? ExcelDownloadNames.Check());
     }
     public async Task<ApiResponse<ConvertCheckLogsToDataFileResponseDto>> ConvertToDataFileAsync(
         Guid userId, ConvertCheckLogsToDataFileRequestDto request, CancellationToken cancellationToken = default)
@@ -1068,6 +1048,7 @@ public class LiveCheckSessionService : ILiveCheckSessionService
         }
 
         Guid dataFileId;
+        DataFile? newDataFile = null;
         Guid? quotaGroupId = userScope.GroupId;
         Guid quotaOwnerId = userId;
         DataFile? existingFile = null;
@@ -1115,8 +1096,9 @@ public class LiveCheckSessionService : ILiveCheckSessionService
 
             var nextSortOrder = await GetNextDataFileSortOrderAsync(userScope.GroupId, userId, cancellationToken);
 
-            var newDataFile = new DataFile
+            newDataFile = new DataFile
             {
+                Id = Guid.CreateVersion7(),
                 GroupId = userScope.GroupId,
                 OwnerId = userId,
                 FileName = fileName,
@@ -1126,9 +1108,6 @@ public class LiveCheckSessionService : ILiveCheckSessionService
                 ImportStatus = DataFileImportStatus.Completed,
                 SortOrder = nextSortOrder
             };
-
-            await _unit.Repository<DataFile>().AddAsync(newDataFile);
-            await _unit.CompleteAsync();
 
             dataFileId = newDataFile.Id;
         }
@@ -1156,7 +1135,10 @@ public class LiveCheckSessionService : ILiveCheckSessionService
             row.AppendedAt = appendedAt;
         }
 
-        await _dbContext.SaveChangesAsync(cancellationToken);
+        if (newDataFile is not null)
+            await _dbContext.SaveNewDataFileAsync(newDataFile, cancellationToken);
+        else
+            await _dbContext.SaveChangesAsync(cancellationToken);
 
         _logger.LogInformation(
             "Converted {Count} live check rows into DataFile {DataFileId} for user {UserId}",

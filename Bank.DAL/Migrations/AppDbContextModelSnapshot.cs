@@ -414,7 +414,57 @@ namespace Bank.DAL.Migrations
                     NpgsqlIndexBuilderExtensions.HasMethod(b.HasIndex(new[] { "NormalizedPlate" }, "ix_certificates_normalized_plate_trgm"), "gin");
                     NpgsqlIndexBuilderExtensions.HasOperators(b.HasIndex(new[] { "NormalizedPlate" }, "ix_certificates_normalized_plate_trgm"), new[] { "gin_trgm_ops" });
 
+                    b.HasIndex(new[] { "BatchNo" }, "ix_certificates_unfinished_batch")
+                        .HasFilter("status IN ('Pending', 'Processing')");
+
                     b.ToTable("certificates", (string)null);
+                });
+
+            modelBuilder.Entity("Bank.DAL.Models.SystemModels.CertificateBatchDelivery", b =>
+                {
+                    b.Property<int>("BatchNo")
+                        .HasColumnType("integer")
+                        .HasColumnName("batch_no");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id");
+
+                    b.Property<int>("Extracted")
+                        .HasColumnType("integer")
+                        .HasColumnName("extracted");
+
+                    b.Property<int>("Failed")
+                        .HasColumnType("integer")
+                        .HasColumnName("failed");
+
+                    b.Property<int>("NeedsReview")
+                        .HasColumnType("integer")
+                        .HasColumnName("needs_review");
+
+                    b.HasKey("BatchNo", "UserId");
+
+                    b.HasIndex("UserId");
+
+                    b.ToTable("certificate_batch_deliveries", (string)null);
+                });
+
+            modelBuilder.Entity("Bank.DAL.Models.SystemModels.CertificateBatchNotification", b =>
+                {
+                    b.Property<int>("BatchNo")
+                        .HasColumnType("integer")
+                        .HasColumnName("batch_no");
+
+                    b.Property<DateTime?>("FinalizedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("finalized_at");
+
+                    b.HasKey("BatchNo");
+
+                    b.HasIndex(new[] { "BatchNo" }, "ix_certificate_batches_waiting")
+                        .HasFilter("finalized_at IS NULL");
+
+                    b.ToTable("certificate_batch_notifications", (string)null);
                 });
 
             modelBuilder.Entity("Bank.DAL.Models.SystemModels.CertificateDriveNode", b =>
@@ -2236,6 +2286,21 @@ namespace Bank.DAL.Migrations
                     b.Navigation("Group");
 
                     b.Navigation("User");
+                });
+
+            modelBuilder.Entity("Bank.DAL.Models.SystemModels.CertificateBatchDelivery", b =>
+                {
+                    b.HasOne("Bank.DAL.Models.SystemModels.CertificateBatchNotification", null)
+                        .WithMany()
+                        .HasForeignKey("BatchNo")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Bank.DAL.Models.BaseModels.ApplicationUser", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("Bank.DAL.Models.SystemModels.CheckFile", b =>

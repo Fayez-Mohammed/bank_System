@@ -160,6 +160,10 @@ namespace Bank
                 "certificate-extraction-pump",
                 job => job.PumpAsync(CancellationToken.None),
                 Cron.Minutely);
+            RecurringJob.AddOrUpdate<CertificateNotificationJob>(
+                "certificate-batch-summaries",
+                job => job.SendBatchSummariesAsync(CancellationToken.None),
+                Cron.Minutely);
             RecurringJob.AddOrUpdate<SubscriptionExpiryJob>(
                 "subscription-expiry-warning",
                 job => job.RunAsync(CancellationToken.None),

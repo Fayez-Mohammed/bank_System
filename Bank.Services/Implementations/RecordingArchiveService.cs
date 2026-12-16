@@ -1,7 +1,6 @@
 using Bank.Services.Helpers;
 using Bank.DAL.Context;
 using Bank.DAL.Models.SystemModels;
-using Bank.Repo.Interfaces;
 using Bank.Services.HangFireJobs;
 using Bank.Services.Interfaces;
 using Bank.Shared.DTOs;
@@ -16,18 +15,16 @@ namespace Bank.Services.Implementations;
 public class RecordingArchiveService : IRecordingArchiveService
 {
     private readonly ILogger<RecordingArchiveService> _logger;
-    private readonly IUnitOfWork _unit;
     private readonly AppDbContext _dbContext;
     private readonly IFileStorageService _fileStorage;
     private readonly IPermissionService _permissions;
     private readonly IDataRowQuotaService _quota;
 
     public RecordingArchiveService(
-        ILogger<RecordingArchiveService> logger, IUnitOfWork unit, AppDbContext dbContext, IFileStorageService fileStorage,
+        ILogger<RecordingArchiveService> logger, AppDbContext dbContext, IFileStorageService fileStorage,
         IPermissionService permissions, IDataRowQuotaService quota)
     {
         _logger = logger;
-        _unit = unit;
         _dbContext = dbContext;
         _fileStorage = fileStorage;
         _permissions = permissions;
@@ -291,8 +288,10 @@ public class RecordingArchiveService : IRecordingArchiveService
             })
             .ToListAsync(cancellationToken);
 
-        // اسم الملف/الشيت بتاريخ التنزيل نفسه (مش تاريخ آخر صف)، زي ما اتفقنا.
-        var title = fileName ?? $"نسخة تسجيل {DateTime.UtcNow.ToSaudiLocalTime():yyyy-MM-dd}";
+        // اسم الشيت مستقل عن اسم التنزيل الافتراضي.
+        var title = string.IsNullOrWhiteSpace(fileName)
+            ? $"نسخة تسجيل {DateTime.UtcNow.ToSaudiLocalTime():yyyy-MM-dd}"
+            : fileName;
 
         using var workbook = new XLWorkbook();
         var sheet = workbook.Worksheets.Add(title);
@@ -342,7 +341,7 @@ public class RecordingArchiveService : IRecordingArchiveService
         using var stream = new MemoryStream();
         workbook.SaveAs(stream);
 
-        return (stream.ToArray(), $"{title}.xlsx");
+        return (stream.ToArray(), ExcelDownloadNames.Custom(fileName) ?? ExcelDownloadNames.Recording());
     }
 
     public async Task<ApiResponse<bool>> DeleteAllAsync(Guid currentUserId, CancellationToken cancellationToken = default)
@@ -396,6 +395,7 @@ public class RecordingArchiveService : IRecordingArchiveService
         }
 
         Guid dataFileId;
+        DataFile? newDataFile = null;
         Guid? quotaGroupId = userScope.GroupId;
         Guid quotaOwnerId = currentUserId;
         DataFile? existingFile = null;
@@ -443,8 +443,9 @@ public class RecordingArchiveService : IRecordingArchiveService
 
             var nextSortOrder = await GetNextSortOrderAsync(userScope.GroupId, currentUserId, cancellationToken);
 
-            var newDataFile = new DataFile
+            newDataFile = new DataFile
             {
+                Id = Guid.CreateVersion7(),
                 GroupId = userScope.GroupId,
                 OwnerId = currentUserId,
                 FileName = fileName,
@@ -454,9 +455,6 @@ public class RecordingArchiveService : IRecordingArchiveService
                 ImportStatus = DataFileImportStatus.Completed,
                 SortOrder = nextSortOrder
             };
-
-            await _unit.Repository<DataFile>().AddAsync(newDataFile);
-            await _unit.CompleteAsync();
 
             dataFileId = newDataFile.Id;
         }
@@ -485,7 +483,10 @@ public class RecordingArchiveService : IRecordingArchiveService
             row.AppendedAt = appendedAt;
         }
 
-        await _dbContext.SaveChangesAsync(cancellationToken);
+        if (newDataFile is not null)
+            await _dbContext.SaveNewDataFileAsync(newDataFile, cancellationToken);
+        else
+            await _dbContext.SaveChangesAsync(cancellationToken);
 
         _logger.LogInformation(
             "Converted {Count} recording archive rows into DataFile {DataFileId} for user {UserId}",
