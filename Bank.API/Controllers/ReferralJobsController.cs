@@ -82,19 +82,19 @@ public class ReferralJobsController : ControllerBase
     }
     /// <summary>
     /// Inspects a referral job file upload: returns each sheet's headers, row count,
-    /// and suggested plate/color/vehicle-type/model columns (suggestions only — not final).
+    /// and suggested columns. UploadId and ExpiresAt (UTC) are null if caching was unavailable.
     /// </summary>
     [HttpPost("upload/inspect")]
     [Authorize(Policy = PermissionPolicies.Sort)]
     [RequestSizeLimit(50_000_000)]
     public async Task<IActionResult> InspectUpload(IFormFile file,  CancellationToken cancellationToken,string? password = null)
     {
-        var result = await _referralJobService.InspectUploadAsync(file, password, cancellationToken);
+        var result = await _referralJobService.InspectUploadAsync(CurrentUserId, file, password, cancellationToken);
         return StatusCode(result.StatusCode, result);
     }
 
     /// <summary>
-    /// Uploads a referral job file and creates a new referral job. The client must send,
+    /// Send exactly one of File or UploadId, plus the password if needed. The client must send,
     /// per selected sheet, the confirmed plate column index, plus the referral/historical
     /// columns chosen for display (defaults to inspect's suggestions if unchanged).
     /// </summary>
@@ -103,6 +103,8 @@ public class ReferralJobsController : ControllerBase
     [RequestSizeLimit(50_000_000)]
     [ProducesResponseType(typeof(ApiResponse<Guid>), StatusCodes.Status202Accepted)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<Guid>), StatusCodes.Status409Conflict)]
+    [ProducesResponseType(typeof(ApiResponse<Guid>), StatusCodes.Status410Gone)]
     public async Task<IActionResult> Upload([FromForm] CreateReferralJobUploadRequestDto request, CancellationToken cancellationToken)
     {
         var result = await _referralJobService.CreateFromUploadAsync(CurrentUserId, request, cancellationToken);

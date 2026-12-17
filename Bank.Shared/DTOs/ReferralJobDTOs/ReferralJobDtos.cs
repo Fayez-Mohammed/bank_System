@@ -93,7 +93,8 @@ public record SheetInfoDto(
     // عنوان/فاضية أو هيدر مترجم زيادة فوقه). المستخدم يقدر يغيّره لو غلط.
     int HeaderRowIndex);
 
-public record InspectReferralFileResponseDto(List<SheetInfoDto> Sheets);
+public record InspectReferralFileResponseDto(
+    List<SheetInfoDto> Sheets, Guid? UploadId = null, DateTime? ExpiresAt = null);
 
 // ========== إنشاء عملية فرز من ملف مرفوع ==========
 
@@ -109,7 +110,8 @@ public class SheetSelectionDto
 
 public class CreateReferralJobUploadRequestDto
 {
-    public IFormFile File { get; set; } = null!;
+    public IFormFile? File { get; set; }
+    public Guid? UploadId { get; set; }
     public FilterType FilterType { get; set; }
     public string? Password { get; set; }
 

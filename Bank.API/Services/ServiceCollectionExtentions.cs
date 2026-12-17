@@ -147,6 +147,8 @@ namespace Bank.API.Services
             services.AddScoped<IDataRowQuotaService, DataRowQuotaService>();
             services.AddScoped<IAdminService, AdminService>();
             services.AddScoped<ISuperAdminService, SuperAdminService>();
+            services.Configure<ReferralUploadCacheOptions>(configuration.GetSection("Referrals:UploadCache"));
+            services.AddSingleton<ReferralUploadCache>();
             services.AddScoped<IReferralJobService, ReferralJobService>();
             services.AddScoped<ICheckFileService, CheckFileService>();
             services.AddScoped<IPlateColumnDetector, PlateColumnDetector>();
