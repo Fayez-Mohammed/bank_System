@@ -35,7 +35,7 @@ public class CreateRecordingSessionRequestDto
 {
     public string District { get; set; } = null!;
     public string Street { get; set; } = null!;
-    public string ExcelSheetName { get; set; } = null!;
+    public string? ExcelSheetName { get; set; }
     public string RecorderName { get; set; } = null!;
     public TrackingMode TrackingMode { get; set; } = TrackingMode.Auto;
     public int TrackingIntervalSeconds { get; set; } = 3;

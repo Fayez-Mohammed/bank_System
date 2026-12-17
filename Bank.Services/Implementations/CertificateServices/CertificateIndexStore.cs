@@ -48,6 +48,8 @@ public sealed class CertificateIndexStore
 
     // ============================ Advisory lock ============================
 
+    internal const long SyncLockKey = 0x43455254_53594E43;   // "CERTSYNC"
+
     /// <summary>
     /// قفل على مستوى الـ session في Postgres (مش Hangfire lock بيستنى 30 دقيقة): لو في مزامنة شغالة بيرجع false فوراً.
     /// بيتفك لوحده لو الـ process مات (الـ connection بيتقفل).
@@ -305,13 +307,21 @@ public sealed class CertificateIndexStore
         return Convert.ToInt32(await cmd.ExecuteScalarAsync(ct));
     }
 
-    // Called under the sync lock after the last page. The indexed range also catches
-    // batches left unregistered by an interrupted run, without revisiting old batches.
+    // NextBatchNoAsync assigns consecutive numbers. Probe certificates only for gaps,
+    // including interrupted runs that predate a later registration. The sync owner
+    // can take its own lock, while a concurrent recovery poll skips active discovery.
     public Task RegisterDiscoveredBatchesAsync(CancellationToken ct) =>
-        _db.Database.ExecuteSqlRawAsync("""
+        _db.Database.ExecuteSqlInterpolatedAsync($"""
+            WITH gaps AS MATERIALIZED (
+                SELECT generate_series(1, (SELECT max(batch_no) FROM certificates)) AS batch_no
+                EXCEPT SELECT batch_no FROM certificate_batch_notifications
+            ), missing AS MATERIALIZED (
+                SELECT g.batch_no FROM gaps g
+                WHERE EXISTS (SELECT 1 FROM certificates c WHERE c.batch_no = g.batch_no)
+            )
             INSERT INTO certificate_batch_notifications (batch_no)
-            SELECT DISTINCT batch_no FROM certificates
-            WHERE batch_no > COALESCE((SELECT max(batch_no) FROM certificate_batch_notifications), 0)
+            SELECT batch_no FROM missing
+            WHERE (SELECT pg_try_advisory_xact_lock({SyncLockKey}) FROM missing LIMIT 1)
             ON CONFLICT (batch_no) DO NOTHING
             """, ct);
 

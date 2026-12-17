@@ -33,7 +33,6 @@ namespace Bank.Services.HangFireJobs;
 public class CertificateSyncJob
 {
     public const string SyncQueue = "certificates-sync";
-    private const long LockKey = 0x43455254_53594E43;   // "CERTSYNC"
 
     private const string NodesQuery =
         "(mimeType = 'application/vnd.google-apps.folder' or mimeType = 'application/vnd.google-apps.shortcut') and trashed = false";
@@ -117,7 +116,7 @@ public class CertificateSyncJob
             return;
         }
 
-        if (!await _store.TryAcquireLockAsync(LockKey, ct))
+        if (!await _store.TryAcquireLockAsync(CertificateIndexStore.SyncLockKey, ct))
         {
             _logger.LogInformation("Certificate sync skipped: another sync run is still in progress");
             return;
@@ -152,16 +151,6 @@ public class CertificateSyncJob
             run.State.LastError = null;
             run.State.ConsecutiveFailures = 0;
             await SaveAsync(run, CancellationToken.None);
-
-            // Workers can drain a page while discovery is still adding files to the same batch.
-            if (!run.Stats.BudgetExhausted)
-            {
-                try { await _store.RegisterDiscoveredBatchesAsync(CancellationToken.None); }
-                catch (Exception ex)
-                {
-                    _logger.LogError(ex, "Batch notification registration will resume on the next successful sync");
-                }
-            }
 
             _drive.ReportSync(run.Stats.NewPending, null);
             _logger.LogInformation(
@@ -204,7 +193,16 @@ public class CertificateSyncJob
         }
         finally
         {
-            await _store.ReleaseLockAsync(LockKey);
+            // Even a continuation allocates a new batch number. No more pages can join this one.
+            if (run.Stats.BatchNo.HasValue)
+            {
+                try { await _store.RegisterDiscoveredBatchesAsync(CancellationToken.None); }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "Batch registration will be retried by the notification job");
+                }
+            }
+            await _store.ReleaseLockAsync(CertificateIndexStore.SyncLockKey);
             NotifyNewCertificates(run, baselineWasCompleted);
         }
     }

@@ -135,7 +135,8 @@ public sealed class CertificateExtractionQueue
 
     /// <summary>
     /// Processing أقدم من الـ lease = الـ worker مات (restart / crash / OOM). بترجع Pending،
-    /// أو Failed لو خلّصت عدد المحاولات (عشان ملف بيوقّع الـ process مايفضلش يوقّعه للأبد).
+    /// أو Failed لو خلّصت عدد المحاولات أو الملف اتشال من Drive.
+    /// لو العامل رجّع ملف Pending بعد ما المزامنة علّمته محذوف، مفيش عامل هيقدر يسحبه.
     /// </summary>
     public async Task<int> RecoverExpiredLeasesAsync(CancellationToken ct)
     {
@@ -143,15 +144,18 @@ public sealed class CertificateExtractionQueue
         var n = await _db.Database.ExecuteSqlRawAsync(
             """
             UPDATE certificates SET
-                status = CASE WHEN extraction_attempts >= {1} THEN 'Failed' ELSE 'Pending' END,
-                status_note = CASE WHEN extraction_attempts >= {1}
+                status = CASE WHEN is_removed_from_drive OR extraction_attempts >= {1} THEN 'Failed' ELSE 'Pending' END,
+                status_note = CASE WHEN is_removed_from_drive THEN 'الملف لم يعد متاحًا على Drive قبل اكتمال الاستخراج.'
+                                   WHEN extraction_attempts >= {1}
                                    THEN 'المعالجة وقفت في النص أكتر من مرة (restart / timeout). اعمل Retry يدوي.'
                                    ELSE status_note END,
+                next_attempt_at = CASE WHEN is_removed_from_drive THEN NULL ELSE next_attempt_at END,
                 processing_started_at = NULL
-            WHERE status = 'Processing' AND (processing_started_at IS NULL OR processing_started_at < {0})
+            WHERE (status = 'Processing' AND (processing_started_at IS NULL OR processing_started_at < {0}))
+               OR (status = 'Pending' AND is_removed_from_drive)
             """, new object[] { cutoff, MaxAttempts }, ct);
         if (n > 0)
-            _logger.LogWarning("Certificate extraction: recovered {Count} certificate(s) with an expired lease", n);
+            _logger.LogWarning("Certificate extraction: recovered {Count} expired or removed certificate(s)", n);
         return n;
     }
 }

@@ -97,7 +97,7 @@ public class RecordingSessionService : IRecordingSessionService
             CheckFileId = activeCheckFileId,
             District = request.District,
             Street = request.Street,
-            ExcelSheetName = request.ExcelSheetName ?? $"{request.Street}_{DateTime.UtcNow:yyyyMMdd}",
+            ExcelSheetName = request.ExcelSheetName?.Trim() ?? string.Empty,
             DisplayName = displayName,
             TrackingMode = request.TrackingMode,
             TrackingIntervalSeconds = request.TrackingIntervalSeconds,
@@ -607,7 +607,6 @@ public class RecordingSessionService : IRecordingSessionService
             .Select(f => (Guid?)f.Id)
             .FirstOrDefaultAsync(cancellationToken);
 
-        var excelSheetName = string.IsNullOrWhiteSpace(request.ExcelSheetName) ? "تشييك يدوي" : request.ExcelSheetName.Trim();
         var displayName = await GenerateUniqueDisplayNameAsync(userId, request.Street, cancellationToken);
         var now = DateTime.UtcNow;
 
@@ -618,7 +617,7 @@ public class RecordingSessionService : IRecordingSessionService
             CheckFileId = activeCheckFileId,
             District = request.District,
             Street = request.Street,
-            ExcelSheetName = excelSheetName,
+            ExcelSheetName = request.ExcelSheetName?.Trim() ?? string.Empty,
             DisplayName = displayName,
             TrackingMode = TrackingMode.Manual,
             TotalGpsPoints = 1,

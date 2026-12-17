@@ -237,7 +237,7 @@ public class LiveCheckSessionService : ILiveCheckSessionService
             CheckFileId = activeCheckFileId,
             District = district,
             Street = street,
-            ExcelSheetName = string.IsNullOrWhiteSpace(excelSheetName) ? displayName : excelSheetName!.Trim(),
+            ExcelSheetName = excelSheetName?.Trim() ?? string.Empty,
             DisplayName = displayName,
             Status = SessionStatus.Recording,
             StartedAt = DateTime.UtcNow
