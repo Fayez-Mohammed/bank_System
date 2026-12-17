@@ -78,6 +78,7 @@ services:
       ASPNETCORE_ENVIRONMENT: Production
       ASPNETCORE_URLS: http://+:8080
       Firebase__CredentialsPath: /run/secrets/firebase.json
+      Certificates__TessdataPath: /app/tessdata
       # Trust X-Forwarded-* headers from Nginx/Caddy sitting in front of the app.
       ASPNETCORE_FORWARDEDHEADERS_ENABLED: "true"
       # Pool settings appended: 80 max connections per pool (API + Hangfire share this one).
