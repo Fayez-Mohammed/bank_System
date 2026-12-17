@@ -163,7 +163,7 @@ namespace Bank
             RecurringJob.AddOrUpdate<CertificateNotificationJob>(
                 "certificate-batch-summaries",
                 job => job.SendBatchSummariesAsync(CancellationToken.None),
-                Cron.Minutely);
+                "*/5 * * * *");
             RecurringJob.AddOrUpdate<SubscriptionExpiryJob>(
                 "subscription-expiry-warning",
                 job => job.RunAsync(CancellationToken.None),

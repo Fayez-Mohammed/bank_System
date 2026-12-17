@@ -80,8 +80,15 @@ namespace Bank.API.Services
             services.AddHangfireServer(options =>
             {
                 options.ServerName = "recordings";
-                options.Queues = new[] { "recording-processing", "default" };
+                options.Queues = new[] { "recording-processing" };
                 options.WorkerCount = 4;
+            });
+
+            services.AddHangfireServer(options =>
+            {
+                options.ServerName = "default";
+                options.Queues = new[] { "default" };
+                options.WorkerCount = 2;
             });
 
             // مزامنة Drive للشهادات: منفصلة عن الاستخراج، عشان المزامنة عمرها ماتحجز worker استخراج.
