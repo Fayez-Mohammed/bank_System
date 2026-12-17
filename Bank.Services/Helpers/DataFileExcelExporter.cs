@@ -74,12 +74,14 @@ public static class DataFileExcelExporter
                     }
                 }
 
-                workbookPart.Workbook = new Workbook(new Sheets(new Sheet
-                {
-                    Id = workbookPart.GetIdOfPart(worksheetPart),
-                    SheetId = 1U,
-                    Name = "Sheet1"
-                }));
+                workbookPart.Workbook = new Workbook(
+                    new BookViews(new WorkbookView { FirstSheet = 0U, ActiveTab = 0U }),
+                    new Sheets(new Sheet
+                    {
+                        Id = workbookPart.GetIdOfPart(worksheetPart),
+                        SheetId = 1U,
+                        Name = "Sheet1"
+                    }));
             }
 
             if (tooManyRows)
@@ -166,6 +168,10 @@ public static class DataFileExcelExporter
             if (selected) _xml.WriteAttributeString("tabSelected", "1");
             _xml.WriteAttributeString("rightToLeft", "1");
             _xml.WriteAttributeString("workbookViewId", "0");
+            _xml.WriteStartElement("selection", Ns);
+            _xml.WriteAttributeString("activeCell", "A1");
+            _xml.WriteAttributeString("sqref", "A1");
+            _xml.WriteEndElement();
             _xml.WriteEndElement();
             _xml.WriteEndElement();
 
