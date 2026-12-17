@@ -8,6 +8,7 @@ using Bank.Shared.DTOs;
 using Bank.Shared.DTOs.ReferralJobDTOs;
 using Bank.Shared.Enums;
 using ClosedXML.Excel;
+using ExcelDataReader.Exceptions;
 using Hangfire;
 using Microsoft.AspNetCore.Http;
 using Npgsql;
@@ -30,6 +31,7 @@ public class ReferralJobService : IReferralJobService
     private readonly IPlateColumnDetector _columnDetector;
     private readonly IBackgroundJobClient _backgroundJobClient;
     private readonly ICheckPlateCacheService _checkPlateCache;
+    private readonly ReferralUploadCache _uploads;
 
     // لوحة إحالة واحدة بعد قراءتها من الملف — القيمة الخام + باقي أعمدة نفس الصف كـ JSON.
     private sealed record RawReferralPlate(string RawPlate, string? ExtraDataJson);
@@ -38,8 +40,10 @@ public class ReferralJobService : IReferralJobService
     public ReferralJobService(
         ILogger<ReferralJobService> logger, IUnitOfWork unit, AppDbContext dbContext,
         IPlateColumnDetector columnDetector, IBackgroundJobClient backgroundJobClient,
-        ICheckPlateCacheService checkPlateCache, IConfiguration configuration, IPermissionService permissions)
+        ICheckPlateCacheService checkPlateCache, IConfiguration configuration, IPermissionService permissions,
+        ReferralUploadCache uploads)
     {
+        _uploads = uploads;
         _permissions = permissions;
         _logger = logger;
         _unit = unit;
@@ -295,17 +299,30 @@ public class ReferralJobService : IReferralJobService
             groups);
     }
     public async Task<ApiResponse<InspectReferralFileResponseDto>> InspectUploadAsync(
-        IFormFile file, string? password = null, CancellationToken cancellationToken = default)
+        Guid userId, IFormFile file, string? password = null, CancellationToken cancellationToken = default)
     {
         var validationError = ValidateUploadedFile(file);
         if (validationError is not null) return ApiResponse<InspectReferralFileResponseDto>.Fail(validationError, null, 400);
 
         var extension = Path.GetExtension(file.FileName).ToLowerInvariant();
 
+        byte[]? bytes = null;
         List<ExcelSheetInfo> sheets;
-        await using (var stream = file.OpenReadStream())
+        try
         {
-            sheets = ExcelSheetReader.GetSheetsInfo(stream, extension, password);
+            await using var source = file.OpenReadStream();
+            if (_uploads.CanStore(file.Length, file.FileName))
+            {
+                // Read once into the exact buffer that the cache will own.
+                bytes = GC.AllocateUninitializedArray<byte>((int)file.Length);
+                await source.ReadExactlyAsync(bytes, cancellationToken);
+            }
+            using var buffered = bytes is null ? null : new MemoryStream(bytes, writable: false);
+            sheets = ExcelSheetReader.GetSheetsInfo(buffered ?? source, extension, password);
+        }
+        catch (InvalidPasswordException)
+        {
+            return ApiResponse<InspectReferralFileResponseDto>.Fail("كلمة مرور الملف مطلوبة أو غير صحيحة.");
         }
 
         if (sheets.Count == 0)
@@ -319,40 +336,106 @@ public class ReferralJobService : IReferralJobService
             return new SheetInfoDto(s.Index, s.Name, s.RowCount, s.Headers, suggestions, s.HeaderRowIndex);
         }).ToList();
 
-        return ApiResponse<InspectReferralFileResponseDto>.SuccessResponse(new InspectReferralFileResponseDto(sheetDtos));
+        cancellationToken.ThrowIfCancellationRequested();
+        (Guid? UploadId, DateTime? ExpiresAt) ticket = default;
+        if (bytes is not null)
+        {
+            try
+            {
+                ticket = _uploads.TryStore(new(userId, file.FileName, extension, bytes));
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+            {
+                _logger.LogWarning(ex, "Referral upload was inspected but could not be cached");
+            }
+        }
+
+        return ApiResponse<InspectReferralFileResponseDto>.SuccessResponse(
+            new InspectReferralFileResponseDto(sheetDtos, ticket.UploadId, ticket.ExpiresAt));
     }
+
     public async Task<ApiResponse<Guid>> CreateFromUploadAsync(
-     Guid userId, CreateReferralJobUploadRequestDto request, CancellationToken cancellationToken = default)
+        Guid userId, CreateReferralJobUploadRequestDto request, CancellationToken cancellationToken = default)
     {
-        var validationError = ValidateUploadedFile(request.File);
-        if (validationError is not null) return ApiResponse<Guid>.Fail(validationError, null, 400);
+        if ((request.File is not null) == request.UploadId.HasValue || request.UploadId == Guid.Empty)
+            return ApiResponse<Guid>.Fail("لازم تبعت الملف أو معرّف الرفع، واحد منهم بس.");
+
+        if (request.File is not null)
+        {
+            var validationError = ValidateUploadedFile(request.File);
+            if (validationError is not null) return ApiResponse<Guid>.Fail(validationError);
+        }
 
         if (request.Sheets is null || request.Sheets.Count == 0)
         {
             return ApiResponse<Guid>.Fail("لازم تختار Sheet واحدة على الأقل وتحدد عمود رقم اللوحة فيها.", null, 400);
         }
 
-        var extension = Path.GetExtension(request.File.FileName).ToLowerInvariant();
-        var selectedIndexes = request.Sheets.Select(s => s.SheetIndex).ToList();
+        if (request.UploadId is not Guid id)
+            return await CreateFromFileAsync(userId, request, null, cancellationToken);
+
+        switch (_uploads.TryClaim(id, userId, out var upload))
+        {
+            case ReferralUploadCache.Claim.Forbidden:
+                return ApiResponse<Guid>.Fail("ليس لديك صلاحية استخدام هذا الملف.", null, 403);
+            case ReferralUploadCache.Claim.InProgress:
+                return ApiResponse<Guid>.Fail("جاري إنشاء عملية الفرز.", ["UPLOAD_IN_PROGRESS"], 409);
+            case ReferralUploadCache.Claim.Missing:
+                // The server-issued upload ID doubles as the job key, even after a restart.
+                var consumed = await _dbContext.ReferralJobs.AnyAsync(j =>
+                    j.Id == id && j.UserId == userId && j.SourceType == SourceType.FileUpload, cancellationToken);
+                return consumed
+                    ? ApiResponse<Guid>.Fail("تم إنشاء عملية الفرز لهذا الملف بالفعل.", ["UPLOAD_ALREADY_CONSUMED"], 409)
+                    : ApiResponse<Guid>.Fail("انتهت صلاحية الملف أو لم يعد متاحًا. ارفعه مرة أخرى.", ["UPLOAD_EXPIRED_OR_MISSING"], 410);
+        }
+
+        try
+        {
+            return await CreateFromFileAsync(userId, request, upload, cancellationToken);
+        }
+        finally
+        {
+            _uploads.Release(id);
+        }
+    }
+
+    private async Task<ApiResponse<Guid>> CreateFromFileAsync(
+        Guid userId, CreateReferralJobUploadRequestDto request, ReferralUploadCache.Upload? upload,
+        CancellationToken cancellationToken)
+    {
+        var fileName = upload?.FileName ?? request.File!.FileName;
+        var extension = upload?.Extension ?? Path.GetExtension(fileName).ToLowerInvariant();
+        var selections = new Dictionary<int, SheetSelectionDto>();
+        foreach (var selection in request.Sheets)
+        {
+            if (!selections.TryAdd(selection.SheetIndex, selection))
+                return ApiResponse<Guid>.Fail("لازم تختار كل ورقة عمل مرة واحدة بس.");
+        }
 
         List<ExcelSheetData> sheets;
-        await using (var stream = request.File.OpenReadStream())
+        try
         {
-            sheets = ExcelSheetReader.ReadSelectedSheets(stream, extension, allSheets: false, selectedIndexes, request.Password);
+            await using var stream = upload is null
+                ? request.File!.OpenReadStream()
+                : new MemoryStream(upload.Bytes, writable: false);
+            sheets = ExcelSheetReader.ReadSelectedSheets(stream, extension, false, selections.Keys.ToList(), request.Password);
+        }
+        catch (InvalidPasswordException)
+        {
+            return ApiResponse<Guid>.Fail("كلمة مرور الملف مطلوبة أو غير صحيحة.");
         }
 
         if (sheets.Count == 0)
             return ApiResponse<Guid>.Fail("أوراق العمل المختارة مفيهاش بيانات بعد صف العناوين.", null, 400);
 
-        var plateColumnBySheet = request.Sheets.ToDictionary(s => s.SheetIndex, s => s.PlateColumnIndex);
-        var headerRowIndexBySheet = request.Sheets.ToDictionary(s => s.SheetIndex, s => s.HeaderRowIndex);
         var rawPlates = new List<RawReferralPlate>();
 
         foreach (var sheet in sheets)
         {
-            if (!plateColumnBySheet.TryGetValue(sheet.Index, out var plateColIdx)) continue;
+            if (!selections.TryGetValue(sheet.Index, out var selection)) continue;
 
-            var headerRowIdx = headerRowIndexBySheet.TryGetValue(sheet.Index, out var hIdx) ? hIdx : 0;
+            var plateColIdx = selection.PlateColumnIndex;
+            var headerRowIdx = selection.HeaderRowIndex;
             if (headerRowIdx < 0 || headerRowIdx >= sheet.Rows.Count)
             {
                 _logger.LogWarning("Invalid header row index {Index} for sheet '{SheetName}' — skipping sheet", headerRowIdx, sheet.Name);
@@ -399,9 +482,9 @@ public class ReferralJobService : IReferralJobService
         }
 
         return await CreateReferralJobInternalAsync(
-            userId, request.FilterType, SourceType.FileUpload, request.File.FileName,
+            userId, request.FilterType, SourceType.FileUpload, fileName,
             request.Password, rawPlates, request.SelectedReferralColumns, request.SelectedHistoricalColumns,
-            cancellationToken);
+            cancellationToken, request.UploadId);
     }
     public async Task<ApiResponse<Guid>> CreateFromPasteAsync(
         Guid userId, CreateReferralJobPasteRequestDto request, CancellationToken cancellationToken = default)
@@ -426,7 +509,7 @@ public class ReferralJobService : IReferralJobService
         Guid userId, FilterType filterType, SourceType sourceType, string? sourceFileName,
         string? password, List<RawReferralPlate> rawPlates,
         List<string>? selectedReferralColumns, List<HistoricalDataColumn>? selectedHistoricalColumns,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, Guid? uploadId = null)
     {
         var userScope = await _dbContext.Users
             .AsNoTracking()
@@ -460,6 +543,7 @@ public class ReferralJobService : IReferralJobService
 
         var referralJob = new ReferralJob
         {
+            Id = uploadId.GetValueOrDefault(),
             GroupId = userScope.GroupId,
             UserId = userId,
             FilterType = filterType,
@@ -475,6 +559,9 @@ public class ReferralJobService : IReferralJobService
 
         await _unit.Repository<ReferralJob>().AddAsync(referralJob);
         await _unit.CompleteAsync();
+
+        // The job is now durable. Never re-create it if COPY, enqueue or the response fails.
+        if (uploadId.HasValue) _uploads.Remove(uploadId.Value);
 
         await BulkInsertReferralPlatesAsync(referralJob.Id, distinctPlates, cancellationToken);
 
