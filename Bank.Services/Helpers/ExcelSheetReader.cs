@@ -23,6 +23,17 @@ namespace Bank.Services.Helpers
             string.Equals(reader.VisibleState, "hidden", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(reader.VisibleState, "veryhidden", StringComparison.OrdinalIgnoreCase);
 
+        private static bool HasRowValue(IExcelDataReader reader)
+        {
+            for (var i = 0; i < reader.FieldCount; i++)
+            {
+                var value = reader.GetValue(i);
+                if (value is not null && (value is not string text || !string.IsNullOrWhiteSpace(text)))
+                    return true;
+            }
+            return false;
+        }
+
         /// <summary>بيرجّع أسامي الـ Sheets وعدد صفوفها، ويكتشف صف الهيدر الحقيقي (مش بالضرورة أول صف)
         /// مع عينة صغيرة من صفوف الداتا اللي بعده (لاقتراح عمود اللوحة/الأعمدة الافتراضية).</summary>
         public static List<ExcelSheetInfo> GetSheetsInfo(Stream stream, string extension, string? password)
@@ -55,6 +66,8 @@ namespace Bank.Services.Helpers
                     if (hasValue) rowCount++;
                 }
 
+                if (rowCount < 2) return [];
+
                 var headerRowIndex = ReferralHeaderRowDetector.Detect(buffered);
                 var headers = headerRowIndex < buffered.Count ? buffered[headerRowIndex] : new List<string?>();
                 var sampleRows = buffered.Skip(headerRowIndex + 1).Take(MaxSampleRows).ToList();
@@ -73,39 +86,41 @@ namespace Bank.Services.Helpers
 
             do
             {
-                if (IsSheetHidden(reader))
-                {
-                    sheetIndex++;
-                    continue;
-                }
+                var index = sheetIndex++;
+                if (IsSheetHidden(reader)) continue;
 
                 var buffered = new List<List<string?>>();
                 var rowCount = 0;
 
                 while (reader.Read())
                 {
-                    var hasValue = false;
-                    List<string?>? row = buffered.Count < MaxBufferedRows
-                        ? new List<string?>(reader.FieldCount)
-                        : null;
+                    if (buffered.Count >= MaxBufferedRows)
+                    {
+                        if (HasRowValue(reader)) rowCount++;
+                        continue;
+                    }
 
+                    var hasValue = false;
+                    var row = new List<string?>(reader.FieldCount);
                     for (var i = 0; i < reader.FieldCount; i++)
                     {
                         var text = reader.GetValue(i)?.ToString()?.Trim();
                         if (!string.IsNullOrWhiteSpace(text)) hasValue = true;
-                        row?.Add(text);
+                        row.Add(text);
                     }
 
-                    if (row is not null) buffered.Add(row);
+                    buffered.Add(row);
                     if (hasValue) rowCount++;
                 }
+
+                // A header and at least one data row are required, regardless of formatting.
+                if (rowCount < 2) continue;
 
                 var headerRowIndex = ReferralHeaderRowDetector.Detect(buffered);
                 var headers = headerRowIndex < buffered.Count ? buffered[headerRowIndex] : new List<string?>();
                 var sampleRows = buffered.Skip(headerRowIndex + 1).Take(MaxSampleRows).ToList();
 
-                result.Add(new ExcelSheetInfo(sheetIndex, reader.Name, rowCount, headers, sampleRows, headerRowIndex));
-                sheetIndex++;
+                result.Add(new ExcelSheetInfo(index, reader.Name, rowCount, headers, sampleRows, headerRowIndex));
             }
             while (reader.NextResult());
 
@@ -150,26 +165,33 @@ namespace Bank.Services.Helpers
 
             do
             {
-                var include = !IsSheetHidden(reader) && (allSheets || (selectedSet?.Contains(sheetIndex) ?? false));
-                if (!include)
-                {
-                    sheetIndex++;
-                    continue;
-                }
+                var index = sheetIndex++;
+                if (IsSheetHidden(reader) || (!allSheets && selectedSet?.Contains(index) != true)) continue;
 
                 var rows = new List<List<string?>>();
+                var rowCount = 0;
+                var rowIndex = -1;
+                List<string?>? blankRow = null;
                 while (reader.Read())
                 {
+                    rowIndex++;
+                    if (!HasRowValue(reader)) continue;
+
+                    // Keep physical header positions without materializing trailing formatted rows.
+                    while (rows.Count < rowIndex)
+                        rows.Add(blankRow ??= new List<string?>(new string?[reader.FieldCount]));
+
                     var row = new List<string?>(reader.FieldCount);
                     for (var i = 0; i < reader.FieldCount; i++)
                     {
                         row.Add(reader.GetValue(i)?.ToString()?.Trim());
                     }
                     rows.Add(row);
+                    rowCount++;
                 }
 
-                result.Add(new ExcelSheetData(sheetIndex, reader.Name, rows));
-                sheetIndex++;
+                if (rowCount >= 2)
+                    result.Add(new ExcelSheetData(index, reader.Name, rows));
             }
             while (reader.NextResult());
 

@@ -161,9 +161,9 @@ namespace Bank
                 job => job.PumpAsync(CancellationToken.None),
                 Cron.Minutely);
             RecurringJob.AddOrUpdate<CertificateNotificationJob>(
-                "certificate-batch-summaries",
-                job => job.SendBatchSummariesAsync(CancellationToken.None),
-                "*/5 * * * *");
+         "certificate-batch-summaries",
+         job => job.SendBatchSummariesAsync(CancellationToken.None),
+         Cron.Hourly);
             RecurringJob.AddOrUpdate<SubscriptionExpiryJob>(
                 "subscription-expiry-warning",
                 job => job.RunAsync(CancellationToken.None),

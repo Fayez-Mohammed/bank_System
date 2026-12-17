@@ -2,17 +2,18 @@
 {
     private static readonly string[] ColorAliases =
     {
-        "لون المركبة الأساسي", "لون المركبة", "اللون", "لون", "color"
+        "لون المركبة الأساسي", "لون المركبة", "اللون", "لون", "color", "asset_color"
     };
 
     private static readonly string[] VehicleTypeAliases =
     {
-        "نوع السيارة", "نوع المركبة", "التصنيف", "vehicle type", "vehicletype", "type"
+        "نوع السيارة", "نوع المركبة", "التصنيف", "vehicle type", "vehicletype", "type",
+        "asset_manufacturer", "asset_manufacture", "asset_manfacture", "ASTASSETS", "صانع المركبة"
     };
 
     private static readonly string[] ModelAliases =
     {
-        "طراز المركبة", "موديل السيارة", "الطراز", "الموديل", "model"
+        "طراز المركبة", "موديل السيارة", "الطراز", "الموديل", "model", "asset_model", "Car Model"
     };
 
     public static (string? ColorHeader, string? VehicleTypeHeader, string? ModelHeader) SuggestDefaults(

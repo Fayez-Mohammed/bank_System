@@ -309,7 +309,7 @@ public class ReferralJobService : IReferralJobService
         }
 
         if (sheets.Count == 0)
-            return ApiResponse<InspectReferralFileResponseDto>.Fail("الملف مفيهوش أي أوراق عمل ظاهرة للفرز.", null, 400);
+            return ApiResponse<InspectReferralFileResponseDto>.Fail("الملف مفيهوش أي ورقة عمل ظاهرة فيها بيانات بعد صف العناوين.", null, 400);
 
         var sheetDtos = sheets.Select(s =>
         {
@@ -340,6 +340,9 @@ public class ReferralJobService : IReferralJobService
         {
             sheets = ExcelSheetReader.ReadSelectedSheets(stream, extension, allSheets: false, selectedIndexes, request.Password);
         }
+
+        if (sheets.Count == 0)
+            return ApiResponse<Guid>.Fail("أوراق العمل المختارة مفيهاش بيانات بعد صف العناوين.", null, 400);
 
         var plateColumnBySheet = request.Sheets.ToDictionary(s => s.SheetIndex, s => s.PlateColumnIndex);
         var headerRowIndexBySheet = request.Sheets.ToDictionary(s => s.SheetIndex, s => s.HeaderRowIndex);
