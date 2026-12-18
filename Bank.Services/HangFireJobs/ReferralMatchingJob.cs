@@ -26,6 +26,24 @@ public class ReferralMatchingJob
         _configuration = configuration;
     }
 
+    // The creator holds this transaction lock through enqueue and commit. The worker's
+    // standalone statement waits for that outcome before reading from a fresh snapshot.
+    internal static Task LockCreationAsync(AppDbContext db, long plateId, CancellationToken ct) =>
+        db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock({plateId})", ct);
+
+    [AutomaticRetry(Attempts = 0, OnAttemptsExceeded = AttemptsExceededAction.Fail)]
+    public async Task ProcessQueuedAsync(Guid referralJobId, long plateId, CancellationToken cancellationToken)
+    {
+        await LockCreationAsync(_dbContext, plateId, cancellationToken);
+        // Hangfire can accept a job even when its acknowledgement is lost. An orphaned
+        // invocation must never match a later retry that reused the same referral job ID.
+        if (!await _dbContext.ReferralPlates.AnyAsync(
+                p => p.Id == plateId && p.ReferralJobId == referralJobId, cancellationToken))
+            return;
+
+        await ProcessAsync(referralJobId, cancellationToken);
+    }
+
     [AutomaticRetry(Attempts = 0, OnAttemptsExceeded = AttemptsExceededAction.Fail)]
     public async Task ProcessAsync(Guid referralJobId, CancellationToken cancellationToken)
     {
