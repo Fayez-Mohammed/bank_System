@@ -105,6 +105,7 @@ public class ReferralJobsController : ControllerBase
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ApiResponse<Guid>), StatusCodes.Status409Conflict)]
     [ProducesResponseType(typeof(ApiResponse<Guid>), StatusCodes.Status410Gone)]
+    [ProducesResponseType(typeof(ApiResponse<Guid>), StatusCodes.Status503ServiceUnavailable)]
     public async Task<IActionResult> Upload([FromForm] CreateReferralJobUploadRequestDto request, CancellationToken cancellationToken)
     {
         var result = await _referralJobService.CreateFromUploadAsync(CurrentUserId, request, cancellationToken);

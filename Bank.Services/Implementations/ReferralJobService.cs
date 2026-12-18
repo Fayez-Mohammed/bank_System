@@ -15,9 +15,7 @@ using Npgsql;
 using NpgsqlTypes;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
-using System.Data;
 using System.Text.Json;
-using Microsoft.Extensions.Configuration;
 namespace Bank.Services.Implementations;
 
 public class ReferralJobService : IReferralJobService
@@ -35,12 +33,11 @@ public class ReferralJobService : IReferralJobService
 
     // لوحة إحالة واحدة بعد قراءتها من الملف — القيمة الخام + باقي أعمدة نفس الصف كـ JSON.
     private sealed record RawReferralPlate(string RawPlate, string? ExtraDataJson);
-    private readonly IConfiguration _configuration;
     private readonly IPermissionService _permissions;
     public ReferralJobService(
         ILogger<ReferralJobService> logger, IUnitOfWork unit, AppDbContext dbContext,
         IPlateColumnDetector columnDetector, IBackgroundJobClient backgroundJobClient,
-        ICheckPlateCacheService checkPlateCache, IConfiguration configuration, IPermissionService permissions,
+        ICheckPlateCacheService checkPlateCache, IPermissionService permissions,
         ReferralUploadCache uploads)
     {
         _uploads = uploads;
@@ -51,7 +48,6 @@ public class ReferralJobService : IReferralJobService
         _columnDetector = columnDetector;
         _backgroundJobClient = backgroundJobClient;
         _checkPlateCache = checkPlateCache;
-        _configuration = configuration;
     }
     public async Task<ApiResponse<int>> DeleteAllAsync(Guid currentUserId, CancellationToken cancellationToken = default)
     {
@@ -306,12 +302,13 @@ public class ReferralJobService : IReferralJobService
 
         var extension = Path.GetExtension(file.FileName).ToLowerInvariant();
 
+        using var capacity = _uploads.TryReserve(file.Length, file.FileName);
         byte[]? bytes = null;
         List<ExcelSheetInfo> sheets;
         try
         {
             await using var source = file.OpenReadStream();
-            if (_uploads.CanStore(file.Length, file.FileName))
+            if (capacity is not null)
             {
                 // Read once into the exact buffer that the cache will own.
                 bytes = GC.AllocateUninitializedArray<byte>((int)file.Length);
@@ -338,11 +335,11 @@ public class ReferralJobService : IReferralJobService
 
         cancellationToken.ThrowIfCancellationRequested();
         (Guid? UploadId, DateTime? ExpiresAt) ticket = default;
-        if (bytes is not null)
+        if (capacity is not null && bytes is not null)
         {
             try
             {
-                ticket = _uploads.TryStore(new(userId, file.FileName, extension, bytes));
+                ticket = _uploads.TryStore(new(userId, file.FileName, extension, bytes, capacity));
             }
             catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
             {
@@ -380,22 +377,35 @@ public class ReferralJobService : IReferralJobService
                 return ApiResponse<Guid>.Fail("ليس لديك صلاحية استخدام هذا الملف.", null, 403);
             case ReferralUploadCache.Claim.InProgress:
                 return ApiResponse<Guid>.Fail("جاري إنشاء عملية الفرز.", ["UPLOAD_IN_PROGRESS"], 409);
-            case ReferralUploadCache.Claim.Missing:
-                // The server-issued upload ID doubles as the job key, even after a restart.
-                var consumed = await _dbContext.ReferralJobs.AnyAsync(j =>
-                    j.Id == id && j.UserId == userId && j.SourceType == SourceType.FileUpload, cancellationToken);
-                return consumed
-                    ? ApiResponse<Guid>.Fail("تم إنشاء عملية الفرز لهذا الملف بالفعل.", ["UPLOAD_ALREADY_CONSUMED"], 409)
-                    : ApiResponse<Guid>.Fail("انتهت صلاحية الملف أو لم يعد متاحًا. ارفعه مرة أخرى.", ["UPLOAD_EXPIRED_OR_MISSING"], 410);
         }
 
         try
         {
-            return await CreateFromFileAsync(userId, request, upload, cancellationToken);
+            // A lost commit acknowledgement can leave both the bytes and a durable job.
+            // Older versions could also persist a job without its plates.
+            var existing = await _dbContext.ReferralJobs
+                .Where(j => j.Id == id && j.UserId == userId && j.SourceType == SourceType.FileUpload)
+                .Select(j => new { j.TotalReferralPlates, Stored = j.ReferralPlates.Count })
+                .SingleOrDefaultAsync(cancellationToken);
+            if (existing is not null)
+            {
+                if (existing.Stored == 0 || existing.Stored != existing.TotalReferralPlates)
+                    return ApiResponse<Guid>.Fail("عملية الفرز غير مكتملة. تواصل مع الدعم.", ["UPLOAD_INCOMPLETE"], 409);
+
+                _uploads.Remove(id);
+                return ApiResponse<Guid>.Fail("تم إنشاء عملية الفرز لهذا الملف بالفعل.", ["UPLOAD_ALREADY_CONSUMED"], 409);
+            }
+
+            if (upload is null)
+                return ApiResponse<Guid>.Fail("انتهت صلاحية الملف أو لم يعد متاحًا. ارفعه مرة أخرى.", ["UPLOAD_EXPIRED_OR_MISSING"], 410);
+
+            var result = await CreateFromFileAsync(userId, request, upload, cancellationToken);
+            if (result.Success) _uploads.Remove(id);
+            return result;
         }
         finally
         {
-            _uploads.Release(id);
+            if (upload is not null) _uploads.Release(id, upload);
         }
     }
 
@@ -557,20 +567,45 @@ public class ReferralJobService : IReferralJobService
             ReferralColumnsJson = JsonSerializer.Serialize(selectedReferralColumns ?? new List<string>())
         };
 
-        await _unit.Repository<ReferralJob>().AddAsync(referralJob);
-        await _unit.CompleteAsync();
+        await using var transaction = await _dbContext.Database.BeginTransactionAsync(cancellationToken);
+        _dbContext.ReferralJobs.Add(referralJob);
+        try
+        {
+            await _dbContext.SaveChangesAsync(cancellationToken);
+            await BulkInsertReferralPlatesAsync(referralJob.Id, distinctPlates, cancellationToken);
 
-        // The job is now durable. Never re-create it if COPY, enqueue or the response fails.
-        if (uploadId.HasValue) _uploads.Remove(uploadId.Value);
+            // COPY generates fresh plate IDs on each attempt, including retries of the same upload.
+            var plateId = await _dbContext.ReferralPlates
+                .Where(p => p.ReferralJobId == referralJob.Id)
+                .Select(p => p.Id)
+                .FirstAsync(cancellationToken);
+            await ReferralMatchingJob.LockCreationAsync(_dbContext, plateId, cancellationToken);
 
-        await BulkInsertReferralPlatesAsync(referralJob.Id, distinctPlates, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                var queued = _backgroundJobClient.Enqueue<ReferralMatchingJob>(job =>
+                    job.ProcessQueuedAsync(referralJob.Id, plateId, CancellationToken.None));
+                if (string.IsNullOrWhiteSpace(queued))
+                    throw new InvalidOperationException("Hangfire did not accept the matching job.");
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                _logger.LogError(ex, "Failed to queue referral job {ReferralJobId}", referralJob.Id);
+                return ApiResponse<Guid>.Fail("تعذر بدء الفرز. حاول مرة أخرى.", ["REFERRAL_ENQUEUE_FAILED"], 503);
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            await transaction.CommitAsync(CancellationToken.None);
+        }
+        finally
+        {
+            _dbContext.Entry(referralJob).State = EntityState.Detached;
+        }
 
         _logger.LogInformation(
-            "ReferralJob {ReferralJobId} created by user {UserId} ({FilterType}, {Count} distinct plates); queuing matching job",
+            "ReferralJob {ReferralJobId} created by user {UserId} ({FilterType}, {Count} distinct plates); matching queued",
             referralJob.Id, userId, filterType, distinctPlates.Count);
-
-        _backgroundJobClient.Enqueue<ReferralMatchingJob>(job =>
-            job.ProcessAsync(referralJob.Id, CancellationToken.None));
 
         return ApiResponse<Guid>.SuccessResponse(referralJob.Id, "بدأنا نعالج الفرز في الخلفية.", 202);
     }
@@ -578,48 +613,27 @@ public class ReferralJobService : IReferralJobService
     private async Task BulkInsertReferralPlatesAsync(
         Guid referralJobId, Dictionary<string, RawReferralPlate> distinctPlates, CancellationToken cancellationToken)
     {
-        var table = new DataTable();
-        table.Columns.Add("referral_job_id", typeof(Guid));
-        table.Columns.Add("raw_plate", typeof(string));
-        table.Columns.Add("normalized_plate", typeof(string));
-        table.Columns.Add("status", typeof(string));
-        table.Columns.Add("extra_data_json", typeof(string));
-
-        foreach (var (normalized, raw) in distinctPlates)
-        {
-            var dr = table.NewRow();
-            dr["referral_job_id"] = referralJobId;
-            dr["raw_plate"] = raw.RawPlate;
-            dr["normalized_plate"] = normalized;
-            dr["status"] = nameof(ReferralPlateStatus.Unmatched);
-            dr["extra_data_json"] = (object?)raw.ExtraDataJson ?? DBNull.Value;
-            table.Rows.Add(dr);
-        }
-
-        var connectionString = _configuration.GetConnectionString("DefaultConnection")
-    ?? throw new InvalidOperationException("Could not resolve the database connection string.");
-
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync(cancellationToken);
-
+        var connection = (NpgsqlConnection)_dbContext.Database.GetDbConnection();
         await using var importer = await connection.BeginBinaryImportAsync(
             "COPY referral_plates (referral_job_id, raw_plate, normalized_plate, status, extra_data_json) FROM STDIN (FORMAT BINARY)", cancellationToken);
         importer.Timeout = TimeSpan.FromSeconds(120);
 
-        foreach (DataRow row in table.Rows)
+        foreach (var (normalized, raw) in distinctPlates)
         {
             await importer.StartRowAsync(cancellationToken);
-            await importer.WriteAsync((Guid)row["referral_job_id"], NpgsqlDbType.Uuid, cancellationToken);
-            foreach (var column in new[] { "raw_plate", "normalized_plate", "status", "extra_data_json" })
-            {
-                if (row[column] is string value)
-                    await importer.WriteAsync(value, NpgsqlDbType.Varchar, cancellationToken);
-                else
-                    await importer.WriteNullAsync(cancellationToken);
-            }
+            await importer.WriteAsync(referralJobId, NpgsqlDbType.Uuid, cancellationToken);
+            await importer.WriteAsync(raw.RawPlate, NpgsqlDbType.Varchar, cancellationToken);
+            await importer.WriteAsync(normalized, NpgsqlDbType.Varchar, cancellationToken);
+            await importer.WriteAsync(nameof(ReferralPlateStatus.Unmatched), NpgsqlDbType.Varchar, cancellationToken);
+            if (raw.ExtraDataJson is null)
+                await importer.WriteNullAsync(cancellationToken);
+            else
+                await importer.WriteAsync(raw.ExtraDataJson, NpgsqlDbType.Varchar, cancellationToken);
         }
 
-        await importer.CompleteAsync(cancellationToken);
+        var inserted = await importer.CompleteAsync(cancellationToken);
+        if (inserted != (ulong)distinctPlates.Count)
+            throw new InvalidOperationException("COPY did not insert all referral plates.");
     }
 
     public async Task<ApiResponse<ReferralJobStatusDto>> GetStatusAsync(
