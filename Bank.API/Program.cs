@@ -83,6 +83,7 @@ namespace Bank
             builder.Services.AddScoped<IDeviceTokenService, DeviceTokenService>();
             builder.Services.AddScoped<SubscriptionExpiryJob>();
             builder.Services.AddScoped<CertificateNotificationJob>();
+            builder.Services.AddScoped<BroadcastNotificationJob>();
             builder.Services.AddScoped<UserDeletionJob>();
             //
 
