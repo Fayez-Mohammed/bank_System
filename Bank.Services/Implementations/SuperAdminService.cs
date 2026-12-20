@@ -681,7 +681,12 @@ namespace Bank.Services.Implementations
 
         public async Task<ApiResponse<GroupResponseDto>> AssignAdminToGroupAsync(Guid groupId, AssignAdminToGroupDto dto, CancellationToken ct = default)
         {
-            var group = await _unitOfWork.Repository<Bank.DAL.Models.SystemModels.Group>().GetByIdAsync(groupId);
+            await using var tx = await _context.Database.BeginTransactionAsync(ct);
+
+            // Concurrent replacements must transfer files from the latest assigned admin.
+            var group = await _context.Groups
+                .FromSql($"SELECT * FROM groups WHERE id = {groupId} FOR UPDATE")
+                .FirstOrDefaultAsync(ct);
             if (group is null)
             {
                 _logger.LogWarning("AssignAdminToGroup failed: Group {GroupId} not found", groupId);
@@ -708,8 +713,24 @@ namespace Bank.Services.Implementations
 
             var previousAdminId = group.AdminId;
             group.AdminId = dto.AdminId;
-           await _unitOfWork.Repository<Bank.DAL.Models.SystemModels.Group>().UpdateAsync(group);
-            await _unitOfWork.CompleteAsync();
+            await _context.SaveChangesAsync(ct);
+
+            if (previousAdminId is Guid oldAdminId && oldAdminId != dto.AdminId)
+            {
+                await _context.Users
+                    .Where(u => u.Id == oldAdminId && u.GroupId != null)
+                    .ExecuteUpdateAsync(s => s.SetProperty(u => u.GroupId, (Guid?)null), ct);
+
+                await _context.DataFiles
+                    .Where(f => f.GroupId == groupId && f.OwnerId == oldAdminId)
+                    .ExecuteUpdateAsync(s => s.SetProperty(f => f.OwnerId, dto.AdminId), ct);
+
+                await _context.CheckFiles
+                    .Where(f => f.GroupId == groupId && f.UploadedBy == oldAdminId)
+                    .ExecuteUpdateAsync(s => s.SetProperty(f => f.UploadedBy, dto.AdminId), ct);
+            }
+
+            await tx.CommitAsync(ct);
 
             _logger.LogInformation("Group {GroupId} admin changed from {OldAdminId} to {NewAdminId}", groupId, previousAdminId, dto.AdminId);
 

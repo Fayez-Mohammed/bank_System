@@ -1381,6 +1381,10 @@ public class ReferralJobService : IReferralJobService
         var historicalHeaders = orderedHistoricalColumns.Select(HistoricalColumnLabel).ToList();
         var referralHeaders = data.SelectedReferralColumns;
         var totalCols = 1 + historicalHeaders.Count + referralHeaders.Count;
+        const int maxWrappedWidth = 35;
+        static bool IsWrappedTextColumn(string key) =>
+            key is nameof(HistoricalDataColumn.Notes) or nameof(HistoricalDataColumn.VehicleType);
+
         var locationColIndex = orderedHistoricalColumns.IndexOf(nameof(HistoricalDataColumn.Location));
 
         var row = 1;
@@ -1469,6 +1473,12 @@ public class ReferralJobService : IReferralJobService
                         cell.Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
                         cell.Style.Alignment.WrapText = true;
                     }
+                    else if (IsWrappedTextColumn(key))
+                    {
+                        cell.Style.Alignment.WrapText = true;
+                        if (value?.Length > maxWrappedWidth || value?.Contains('\n') == true)
+                            sheet.Row(row).ClearHeight();
+                    }
 
                     if (r.ColorIndex.HasValue)
                     {
@@ -1501,7 +1511,14 @@ public class ReferralJobService : IReferralJobService
         // 1. جعل كل الأعمدة مرنة وتكبير عرضها تلقائياً حسب أطول نص محتوى فيها
         sheet.Columns().AdjustToContents();
 
-        // 2. استثناء عمود الـ GPS فقط وتثبيته على عرض 35 حتى لا يتمدد بشكل مفرط بسبب طول رابط Google Maps
+        for (var i = 0; i < orderedHistoricalColumns.Count; i++)
+        {
+            if (!IsWrappedTextColumn(orderedHistoricalColumns[i])) continue;
+            var column = sheet.Column(2 + i);
+            column.Width = Math.Min(column.Width, maxWrappedWidth);
+        }
+
+        // 2. تثبيت عرض عمود الـ GPS حتى لا يتمدد بسبب طول رابط Google Maps
         if (locationColIndex >= 0)
         {
             var targetColumn = sheet.Column(2 + locationColIndex);

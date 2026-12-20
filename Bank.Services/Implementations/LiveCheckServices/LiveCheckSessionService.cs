@@ -74,10 +74,6 @@ public class LiveCheckSessionService : ILiveCheckSessionService
 
         var session = row.CheckSession;
 
-        // الـ correction/replacement اللحظيين بيشتغلوا على آخر صف في الجلسة، فمنع التعديل أثناء التسجيل
-        if (session.Status == SessionStatus.Recording)
-            return ApiResponse<bool>.Fail("الجلسة لسه شغالة — أوقفها الأول قبل التعديل.", null, 409);
-
         // لو اللوحة اتغيرت: نعيد الـ matching على ملف التشيك اللي اتسجلت عليه الجلسة
         //if (normalized != row.NormalizedPlate)
         //{
@@ -142,7 +138,8 @@ public class LiveCheckSessionService : ILiveCheckSessionService
 
         await using var tx = await _dbContext.Database.BeginTransactionAsync(cancellationToken);
 
-        await _dbContext.SaveChangesAsync(cancellationToken);
+        if (!await TrySaveRowUpdateAsync(row, cancellationToken))
+            return ApiResponse<bool>.Fail("الصف غير موجود.", null, 404);
 
         if (request.ApplyDistrictStreetToWholeSession)
         {
@@ -171,30 +168,25 @@ public class LiveCheckSessionService : ILiveCheckSessionService
         var userScope = await ResolveUserScopeAsync(userId, cancellationToken);
         if (userScope is null) return ApiResponse<bool>.Fail("المستخدم غير موجود.");
 
-        var row = await _dbContext.LiveCheckLogs
+        var sessionId = await _dbContext.LiveCheckLogs
             .AsNoTracking()
             .Where(l => l.Id == id)
             .Where(l => userScope.GroupId.HasValue
                 ? l.CheckSession.GroupId == userScope.GroupId.Value
                 : l.CheckSession.GroupId == null && l.CheckSession.UserId == userId)
-            .Select(l => new { l.CheckSessionId, l.CheckSession.Status })
+            .Select(l => (Guid?)l.CheckSessionId)
             .FirstOrDefaultAsync(cancellationToken);
 
-        if (row is null) return ApiResponse<bool>.Fail("الصف غير موجود.", null, 404);
-
-        if (row.Status == SessionStatus.Recording)
-            return ApiResponse<bool>.Fail("الجلسة لسه شغالة — أوقفها الأول قبل الحذف.", null, 409);
+        if (sessionId is null) return ApiResponse<bool>.Fail("الصف غير موجود.", null, 404);
 
         await using var tx = await _dbContext.Database.BeginTransactionAsync(cancellationToken);
 
-        await _dbContext.LiveCheckLogs.Where(l => l.Id == id).ExecuteDeleteAsync(cancellationToken);
-
-        var remaining = await _dbContext.LiveCheckLogs
-            .CountAsync(l => l.CheckSessionId == row.CheckSessionId, cancellationToken);
+        var deleted = await _dbContext.LiveCheckLogs.Where(l => l.Id == id).ExecuteDeleteAsync(cancellationToken);
+        if (deleted == 0) return ApiResponse<bool>.Fail("الصف غير موجود.", null, 404);
 
         await _dbContext.CheckSessions
-            .Where(s => s.Id == row.CheckSessionId)
-            .ExecuteUpdateAsync(setters => setters.SetProperty(s => s.TotalPlates, remaining), cancellationToken);
+            .Where(s => s.Id == sessionId.Value)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(s => s.TotalPlates, s => Math.Max(0, s.TotalPlates - 1)), cancellationToken);
 
         await tx.CommitAsync(cancellationToken);
 
@@ -357,6 +349,7 @@ public class LiveCheckSessionService : ILiveCheckSessionService
             CheckedAt = DateTime.UtcNow
         };
 
+        await using var tx = await _dbContext.Database.BeginTransactionAsync(cancellationToken);
         await _dbContext.LiveCheckLogs.AddAsync(log, cancellationToken);
 
         await _dbContext.CheckSessions
@@ -364,6 +357,7 @@ public class LiveCheckSessionService : ILiveCheckSessionService
             .ExecuteUpdateAsync(setters => setters.SetProperty(s => s.TotalPlates, s => s.TotalPlates + 1), cancellationToken);
 
         await _dbContext.SaveChangesAsync(cancellationToken);
+        await tx.CommitAsync(cancellationToken);
 
         return new LiveCheckPlateResultDto(
             log.Id,
@@ -430,7 +424,7 @@ public class LiveCheckSessionService : ILiveCheckSessionService
         lastLog.BankName = bankName;                             // 💡 تحديث اسم البنك الخاص باللوحة المصححة
         lastLog.VehicleTypeInCheckFile = vehicleTypeInCheckFile; // 💡 تحديث نوع السيارة الخاص باللوحة المصححة
 
-        await _dbContext.SaveChangesAsync(cancellationToken);
+        if (!await TrySaveRowUpdateAsync(lastLog, cancellationToken)) return null;
 
         _logger.LogInformation(
             "Plate correction applied: CheckSession {SessionId}, LiveCheckLog {LogId} corrected to {Plate}",
@@ -546,7 +540,7 @@ public class LiveCheckSessionService : ILiveCheckSessionService
         targetLog.BankName = bankName;                             // 💡 تحديث اسم البنك للوحة الاستبدال
         targetLog.VehicleTypeInCheckFile = vehicleTypeInCheckFile; // 💡 تحديث نوع السيارة في ملف التشييك للوحة الاستبدال
 
-        await _dbContext.SaveChangesAsync(cancellationToken);
+        if (!await TrySaveRowUpdateAsync(targetLog, cancellationToken)) return null;
 
         _logger.LogInformation(
             "Plate replacement applied: CheckSession {SessionId}, LiveCheckLog {LogId} replaced {OldPlate} -> {NewPlate}",
@@ -607,6 +601,20 @@ public class LiveCheckSessionService : ILiveCheckSessionService
 
     //    return new LiveCheckPlateResultDto(targetLog.Id, targetLog.NormalizedPlate, targetLog.VehicleType, targetLog.IsMatched, targetLog.Location, targetLog.CheckedAt);
     //}
+
+    private async Task<bool> TrySaveRowUpdateAsync(LiveCheckLog row, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await _dbContext.SaveChangesAsync(cancellationToken);
+            return true;
+        }
+        catch (DbUpdateConcurrencyException ex) when (ex.Entries.Count == 1 && ex.Entries[0].Entity == row)
+        {
+            // A concurrent delete won. The live listener can skip this correction and keep receiving plates.
+            return false;
+        }
+    }
 
     public async Task CompleteSessionAsync(Guid sessionId, CancellationToken cancellationToken = default)
     {
