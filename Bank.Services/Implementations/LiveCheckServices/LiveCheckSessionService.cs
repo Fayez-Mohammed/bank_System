@@ -59,16 +59,10 @@ public class LiveCheckSessionService : ILiveCheckSessionService
         if (request.ApplyDistrictStreetToWholeSession && (district is null || street is null))
             return ApiResponse<bool>.Fail("الحي والشارع مطلوبين لو هتطبّقهم على الجلسة كلها.", null, 400);
 
-        var userScope = await ResolveUserScopeAsync(userId, cancellationToken);
-        if (userScope is null) return ApiResponse<bool>.Fail("المستخدم غير موجود.");
-
-        var row = await _dbContext.LiveCheckLogs
+        var row = await GetScopedLogsQuery(userId)
+            .AsTracking()
             .Include(l => l.CheckSession)
-            .Where(l => l.Id == id)
-            .Where(l => userScope.GroupId.HasValue
-                ? l.CheckSession.GroupId == userScope.GroupId.Value
-                : l.CheckSession.GroupId == null && l.CheckSession.UserId == userId)
-            .FirstOrDefaultAsync(cancellationToken);
+            .FirstOrDefaultAsync(l => l.Id == id, cancellationToken);
 
         if (row is null) return ApiResponse<bool>.Fail("الصف غير موجود.", null, 404);
 
@@ -165,15 +159,8 @@ public class LiveCheckSessionService : ILiveCheckSessionService
     public async Task<ApiResponse<bool>> DeleteRowAsync(
         long id, Guid userId, CancellationToken cancellationToken = default)
     {
-        var userScope = await ResolveUserScopeAsync(userId, cancellationToken);
-        if (userScope is null) return ApiResponse<bool>.Fail("المستخدم غير موجود.");
-
-        var sessionId = await _dbContext.LiveCheckLogs
-            .AsNoTracking()
-            .Where(l => l.Id == id)
-            .Where(l => userScope.GroupId.HasValue
-                ? l.CheckSession.GroupId == userScope.GroupId.Value
-                : l.CheckSession.GroupId == null && l.CheckSession.UserId == userId)
+        var row = GetScopedLogsQuery(userId).Where(l => l.Id == id);
+        var sessionId = await row
             .Select(l => (Guid?)l.CheckSessionId)
             .FirstOrDefaultAsync(cancellationToken);
 
@@ -181,7 +168,7 @@ public class LiveCheckSessionService : ILiveCheckSessionService
 
         await using var tx = await _dbContext.Database.BeginTransactionAsync(cancellationToken);
 
-        var deleted = await _dbContext.LiveCheckLogs.Where(l => l.Id == id).ExecuteDeleteAsync(cancellationToken);
+        var deleted = await row.ExecuteDeleteAsync(cancellationToken);
         if (deleted == 0) return ApiResponse<bool>.Fail("الصف غير موجود.", null, 404);
 
         await _dbContext.CheckSessions

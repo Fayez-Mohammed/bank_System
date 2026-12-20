@@ -728,6 +728,14 @@ namespace Bank.Services.Implementations
                 await _context.CheckFiles
                     .Where(f => f.GroupId == groupId && f.UploadedBy == oldAdminId)
                     .ExecuteUpdateAsync(s => s.SetProperty(f => f.UploadedBy, dto.AdminId), ct);
+
+                var groupDataFileIds = _context.DataFiles
+                    .Where(f => f.GroupId == groupId)
+                    .Select(f => f.Id);
+
+                await _context.UserDataFilePermissions
+                    .Where(p => p.GrantedByAdminId == oldAdminId && groupDataFileIds.Contains(p.DataFileId))
+                    .ExecuteUpdateAsync(s => s.SetProperty(p => p.GrantedByAdminId, dto.AdminId), ct);
             }
 
             await tx.CommitAsync(ct);
