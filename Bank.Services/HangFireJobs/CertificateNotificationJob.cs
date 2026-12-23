@@ -158,9 +158,9 @@ public class CertificateNotificationJob
             >= 3 and <= 10 => $"{count} شهادات",
             _ => $"{count} شهادة"
         };
-
-        return batchNo.HasValue
-            ? $"نزلت دفعة جديدة (رقم {batchNo}) فيها {countPhrase}."
-            : $"نزلت دفعة جديدة فيها {countPhrase}.";
+        return $"نزلت دفعة جديدة فيها {countPhrase}.";
+        //return batchNo.HasValue
+        //    ? $"نزلت دفعة جديدة (رقم {batchNo}) فيها {countPhrase}."
+        //    : $"نزلت دفعة جديدة فيها {countPhrase}.";
     }
 }
